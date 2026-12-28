@@ -21,13 +21,9 @@ function toHalfWidth(input: string): string {
  */
 export function normalizeBoothQuery(raw: string): string {
   let q = toHalfWidth(raw).trim();
-  // Remove whitespace and common separators
   q = q.replace(/[\s\-‐‑–—ー・　]+/g, "");
-  // Collapse hall digits directly after area prefix (e.g. 東7A12 -> 東A12, 西2あ1 -> 西あ1)
   q = q.replace(/^([東西南])[1-8]/, "$1");
-  // Strip optional trailing Comiket space side (a, b, ab) when following digits
   q = q.replace(/(\d+)(?:ab|a|b)$/i, "$1");
-  // Strip leading zeros in booth number
   q = q.replace(/(\D)0+(\d+)$/, "$1$2");
   return q;
 }
@@ -42,29 +38,35 @@ export function searchBooths(
   if (!trimmed) return [];
 
   const norm = normalizeBoothQuery(trimmed);
+  const normLower = norm.toLowerCase();
   const lowerRaw = toHalfWidth(trimmed).toLowerCase();
 
-  const exact: MapBooth[] = [];
+  const exactCase: MapBooth[] = [];
+  const exactInsensitive: MapBooth[] = [];
   const prefix: MapBooth[] = [];
   const entryMatches: MapBooth[] = [];
-  const seen = new Set<string>();
 
   for (const booth of allBooths) {
     const shortCode = `${booth.block}${booth.number}`;
-    const fullCode = booth.displayId; // e.g. 東ア12, 東A1
+    const fullCode = booth.displayId;
+    const shortLower = shortCode.toLowerCase();
+    const fullLower = fullCode.toLowerCase();
 
     if (fullCode === norm || shortCode === norm) {
-      exact.push(booth);
-      seen.add(booth.id);
+      exactCase.push(booth);
+      continue;
+    }
+
+    if (fullLower === normLower || shortLower === normLower) {
+      exactInsensitive.push(booth);
       continue;
     }
 
     if (
-      norm.length >= 2 &&
-      (fullCode.startsWith(norm) || shortCode.startsWith(norm))
+      normLower.length >= 2 &&
+      (fullLower.startsWith(normLower) || shortLower.startsWith(normLower))
     ) {
       prefix.push(booth);
-      seen.add(booth.id);
       continue;
     }
 
@@ -74,12 +76,10 @@ export function searchBooths(
         `${entry.circleName} ${entry.memo} ${entry.snsAuthor ?? ""} ${entry.snsUrl}`.toLowerCase();
       if (hay.includes(lowerRaw)) {
         entryMatches.push(booth);
-        seen.add(booth.id);
       }
     }
   }
 
-  // Sort exact & prefix by hall/number, entryMatches by priority
   entryMatches.sort((a, b) => {
     const ea = entries[a.id];
     const eb = entries[b.id];
@@ -87,7 +87,10 @@ export function searchBooths(
     return a.id.localeCompare(b.id, "ja");
   });
 
-  return [...exact, ...entryMatches, ...prefix].slice(0, limit);
+  return [...exactCase, ...exactInsensitive, ...entryMatches, ...prefix].slice(
+    0,
+    limit,
+  );
 }
 
 export function compareEntriesByPriority(a: BoothEntry, b: BoothEntry): number {

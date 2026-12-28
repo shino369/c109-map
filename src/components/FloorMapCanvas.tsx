@@ -30,6 +30,7 @@ interface FloorMapCanvasProps {
   paintBrush: PaintBrush;
   onPaintBrushChange: (brush: PaintBrush) => void;
   onBoothClick: (booth: MapBooth) => void;
+  onRouteStopClick: (booth: MapBooth) => void;
   routeEnabled: boolean;
   onRouteToggle: () => void;
   routeFilter: RouteFilter;
@@ -372,6 +373,7 @@ export function FloorMapCanvas({
   paintBrush,
   onPaintBrushChange,
   onBoothClick,
+  onRouteStopClick,
   routeEnabled,
   onRouteToggle,
   routeFilter,
@@ -434,12 +436,16 @@ export function FloorMapCanvas({
     return () => window.removeEventListener("resize", onResize);
   }, [computeFitViewport]);
 
-  // Smoothly focus requested booth (from search or checklist click)
+  const lastHandledFocusNonceRef = useRef<number>(-1);
+
+  // Smoothly focus requested booth (from search, checklist, or route chip click)
   useEffect(() => {
     if (!focusRequest) return;
+    if (focusRequest.nonce === lastHandledFocusNonceRef.current) return;
     const b = boothById.get(focusRequest.boothId);
     const el = stageRef.current;
     if (!b || !el) return;
+    lastHandledFocusNonceRef.current = focusRequest.nonce;
     const rect = el.getBoundingClientRect();
     const [cx, cy] = boothCenter(b);
     const targetScale = Math.max(
@@ -517,6 +523,28 @@ export function FloorMapCanvas({
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [zoomAt]);
+
+  // Global pointer cleanup prevents stale touch pointerIds from wedging pinch-zoom on mobile
+  useEffect(() => {
+    const releasePointer = (e: PointerEvent) => {
+      if (pointersRef.current.has(e.pointerId)) {
+        pointersRef.current.delete(e.pointerId);
+        if (pointersRef.current.size < 2) {
+          pinchRef.current = null;
+        }
+      }
+      if (dragRef.current.active && dragRef.current.pointerId === e.pointerId) {
+        dragRef.current.active = false;
+        setIsPanning(false);
+      }
+    };
+    window.addEventListener("pointerup", releasePointer);
+    window.addEventListener("pointercancel", releasePointer);
+    return () => {
+      window.removeEventListener("pointerup", releasePointer);
+      window.removeEventListener("pointercancel", releasePointer);
+    };
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -661,10 +689,16 @@ export function FloorMapCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onPointerLeave={() => {
+      onPointerLeave={(e) => {
         setHovered(null);
-        dragRef.current.active = false;
-        setIsPanning(false);
+        pointersRef.current.delete(e.pointerId);
+        if (pointersRef.current.size < 2) {
+          pinchRef.current = null;
+        }
+        if (dragRef.current.pointerId === e.pointerId) {
+          dragRef.current.active = false;
+          setIsPanning(false);
+        }
       }}
     >
       {/* Top Floating Controls: Quick Paint Brush & Walkable Shortest Route */}
@@ -784,7 +818,7 @@ export function FloorMapCanvas({
                           key={s.booth.id}
                           type="button"
                           className="route-stop-chip"
-                          onClick={() => onBoothClick(s.booth)}
+                          onClick={() => onRouteStopClick(s.booth)}
                           title={s.entry.circleName || s.booth.displayId}
                         >
                           <span

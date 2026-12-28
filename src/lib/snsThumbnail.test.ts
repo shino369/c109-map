@@ -14,12 +14,17 @@ describe("snsThumbnail", () => {
     expect(isSafeHttpUrl("not a url")).toBe(false);
   });
 
-  it("parses X/Twitter status, X profile, Bluesky post, and generic URLs", () => {
+  it("parses X/Twitter status (including /i/web/status/), X profile, Bluesky post, and generic URLs", () => {
     expect(
       parseSnsUrl("https://x.com/circle_san/status/18723456789?s=20"),
     ).toEqual({
       kind: "x-status",
       handle: "circle_san",
+      statusId: "18723456789",
+    });
+    expect(parseSnsUrl("https://x.com/i/web/status/18723456789")).toEqual({
+      kind: "x-status",
+      handle: "i",
       statusId: "18723456789",
     });
     expect(parseSnsUrl("https://twitter.com/foo/status/999/photo/1")).toEqual({
@@ -44,7 +49,7 @@ describe("snsThumbnail", () => {
     });
   });
 
-  it("extracts multi-photo menu thumbnails from fxtwitter for X status URLs", async () => {
+  it("extracts multi-photo menu thumbnails from fxtwitter and passes an AbortSignal", async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -76,6 +81,7 @@ describe("snsThumbnail", () => {
       "https://pbs.twimg.com/media/oshinagaki2.jpg",
     ]);
     expect(result.authorName).toBe("サークル名テスト");
+    expect(mockFetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("falls back to vxtwitter if fxtwitter fails", async () => {

@@ -39,6 +39,8 @@ const X_RESERVED_PATHS = new Set([
   "signup",
 ]);
 
+const FETCH_TIMEOUT_MS = 8000;
+
 export function isSafeHttpUrl(raw: string): boolean {
   try {
     const u = new URL(raw.trim());
@@ -55,6 +57,20 @@ export function parseSnsUrl(raw: string): ParsedSnsUrl | null {
   const segments = u.pathname.split("/").filter(Boolean);
 
   if (X_HOSTS.has(host)) {
+    // e.g. /i/web/status/{id}
+    if (
+      segments.length >= 4 &&
+      segments[0].toLowerCase() === "i" &&
+      segments[1].toLowerCase() === "web" &&
+      segments[2].toLowerCase() === "status" &&
+      /^\d+$/.test(segments[3])
+    ) {
+      return {
+        kind: "x-status",
+        handle: "i",
+        statusId: segments[3],
+      };
+    }
     // e.g. /{handle}/status/{id}
     if (
       segments.length >= 3 &&
@@ -80,7 +96,6 @@ export function parseSnsUrl(raw: string): ParsedSnsUrl | null {
   }
 
   if (host === "bsky.app" || host === "www.bsky.app") {
-    // /profile/{actor}/post/{rkey}
     if (
       segments.length >= 4 &&
       segments[0] === "profile" &&
@@ -114,15 +129,24 @@ function uniqueSafeUrls(urls: (string | undefined | null)[]): string[] {
 async function fetchJsonSafe(
   url: string,
   fetchImpl: typeof fetch,
+  timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<unknown | null> {
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
   try {
     const res = await fetchImpl(url, {
       headers: { Accept: "application/json" },
+      signal: controller?.signal,
     });
     if (!res.ok) return null;
     return await res.json();
   } catch {
     return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -136,7 +160,6 @@ export async function resolveSnsThumbnail(
   }
 
   if (parsed.kind === "x-status") {
-    // Primary: FxTwitter API (returns full multi-photo array for お品書き posts + CORS *)
     const fxData = (await fetchJsonSafe(
       `https://api.fxtwitter.com/${encodeURIComponent(parsed.handle)}/status/${encodeURIComponent(parsed.statusId)}`,
       fetchImpl,
@@ -146,7 +169,6 @@ export async function resolveSnsThumbnail(
         media?: {
           photos?: { url?: string }[];
           videos?: { thumbnail_url?: string }[];
-          mosaic?: { formats?: { jpeg?: string; webp?: string } };
         };
       };
     } | null;
@@ -170,7 +192,6 @@ export async function resolveSnsThumbnail(
       }
     }
 
-    // Fallback: vxTwitter API
     const vxData = (await fetchJsonSafe(
       `https://api.vxtwitter.com/${encodeURIComponent(parsed.handle)}/status/${encodeURIComponent(parsed.statusId)}`,
       fetchImpl,
@@ -268,7 +289,6 @@ export async function resolveSnsThumbnail(
     return { thumbnailUrl: "", mediaUrls: [], source: "none" };
   }
 
-  // Generic OpenGraph resolver (Pixiv, Booth.pm, Melonbooks, personal sites)
   const ml = (await fetchJsonSafe(
     `https://api.microlink.io/?url=${encodeURIComponent(parsed.url)}`,
     fetchImpl,

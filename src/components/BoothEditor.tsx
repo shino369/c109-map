@@ -9,8 +9,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { isSafeHttpUrl, resolveSnsThumbnail } from "../lib/snsThumbnail";
-import { compressImageFile } from "../lib/storage";
+import {
+  isSafeHttpUrl,
+  resolveSnsThumbnail,
+  type SnsThumbnailResult,
+} from "../lib/snsThumbnail";
+import { compressImageFile, isSafeImageSource } from "../lib/storage";
 import {
   PRIORITY_LIST,
   PRIORITY_META,
@@ -68,14 +72,29 @@ export function BoothEditor({
   );
   const [memo, setMemo] = useState(existing?.memo ?? "");
   const [fetchingThumb, setFetchingThumb] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [thumbMessage, setThumbMessage] = useState<string>("");
   const [showImageUrlBox, setShowImageUrlBox] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const lastFetchedUrlRef = useRef<string>(existing?.snsUrl ?? "");
+  const activeBoothIdRef = useRef<string>(booth.id);
+  const fetchSeqRef = useRef<number>(0);
+  const lastFetchedUrlRef = useRef<string>(
+    existing?.snsUrl && existing.snsThumbnailUrl ? existing.snsUrl : "",
+  );
+  const inFlightRef = useRef<{
+    boothId: string;
+    url: string;
+    promise: Promise<SnsThumbnailResult>;
+  } | null>(null);
 
-  // Reset form when user clicks a different booth
   useEffect(() => {
+    activeBoothIdRef.current = booth.id;
+    fetchSeqRef.current++;
+    inFlightRef.current = null;
+    setFetchingThumb(false);
+    setSaving(false);
+
     setCircleName(existing?.circleName ?? "");
     setSpaceSide(existing?.spaceSide ?? "");
     setColor(existing?.color ?? (existing ? null : "red"));
@@ -92,36 +111,77 @@ export function BoothEditor({
     setMemo(existing?.memo ?? "");
     setThumbMessage("");
     setShowImageUrlBox(false);
-    lastFetchedUrlRef.current = existing?.snsUrl ?? "";
+    lastFetchedUrlRef.current =
+      existing?.snsUrl && existing.snsThumbnailUrl ? existing.snsUrl : "";
   }, [booth.id, existing]);
 
   const handleFetchThumbnail = useCallback(
-    async (targetUrl: string, force = false) => {
+    async (
+      targetUrl: string,
+      force = false,
+    ): Promise<SnsThumbnailResult | null> => {
       const trimmed = targetUrl.trim();
+      const reqBoothId = booth.id;
+
       if (!trimmed) {
         setSnsThumbnailUrl("");
         setSnsMediaUrls([]);
+        setSnsAuthor(undefined);
+        lastFetchedUrlRef.current = "";
         setThumbMessage("");
-        return;
+        return null;
       }
+
       if (!isSafeHttpUrl(trimmed)) {
         setThumbMessage(
           "http:// または https:// から始まるURLを入力してください",
         );
-        return;
-      }
-      if (!force && trimmed === lastFetchedUrlRef.current && snsThumbnailUrl) {
-        return;
+        return null;
       }
 
+      if (!force && trimmed === lastFetchedUrlRef.current && snsThumbnailUrl) {
+        return {
+          thumbnailUrl: snsThumbnailUrl,
+          mediaUrls: snsMediaUrls,
+          authorName: snsAuthor,
+          source: "fxtwitter",
+        };
+      }
+
+      // Reuse matching in-flight request for the same booth and URL
+      if (
+        !force &&
+        inFlightRef.current &&
+        inFlightRef.current.boothId === reqBoothId &&
+        inFlightRef.current.url === trimmed
+      ) {
+        return await inFlightRef.current.promise;
+      }
+
+      const seq = ++fetchSeqRef.current;
       setFetchingThumb(true);
       setThumbMessage("");
-      lastFetchedUrlRef.current = trimmed;
 
-      const res = await resolveSnsThumbnail(trimmed);
+      const promise = resolveSnsThumbnail(trimmed);
+      inFlightRef.current = { boothId: reqBoothId, url: trimmed, promise };
+      const res = await promise;
+
+      if (inFlightRef.current?.promise === promise) {
+        inFlightRef.current = null;
+      }
+
+      // Ignore stale responses if user switched to a different booth or started a newer fetch
+      if (
+        seq !== fetchSeqRef.current ||
+        activeBoothIdRef.current !== reqBoothId
+      ) {
+        return null;
+      }
+
       setFetchingThumb(false);
 
       if (res.thumbnailUrl) {
+        lastFetchedUrlRef.current = trimmed;
         setSnsThumbnailUrl(res.thumbnailUrl);
         setSnsMediaUrls(res.mediaUrls);
         if (res.authorName) {
@@ -136,23 +196,37 @@ export function BoothEditor({
             : "SNSサムネイルを取得しました",
         );
       } else {
+        // Clear any stale thumbnail from a previously saved URL
+        lastFetchedUrlRef.current = "";
+        setSnsThumbnailUrl("");
+        setSnsMediaUrls([]);
+        setSnsAuthor(undefined);
         setThumbMessage(
           "サムネイルを自動取得できませんでした（画像を直接アップロードできます）",
         );
       }
+
+      return res;
     },
-    [snsThumbnailUrl],
+    [booth.id, snsThumbnailUrl, snsMediaUrls, snsAuthor],
   );
 
-  const handleFileSelected = useCallback(async (file: Blob) => {
-    try {
-      const dataUrl = await compressImageFile(file);
-      setCustomImage(dataUrl);
-      setCustomImageUrlInput("");
-    } catch {
-      setThumbMessage("画像の読み込みに失敗しました");
-    }
-  }, []);
+  const handleFileSelected = useCallback(
+    async (file: Blob) => {
+      const reqBoothId = booth.id;
+      try {
+        const dataUrl = await compressImageFile(file);
+        if (activeBoothIdRef.current !== reqBoothId) return;
+        setCustomImage(dataUrl);
+        setCustomImageUrlInput("");
+        setThumbMessage("");
+      } catch {
+        if (activeBoothIdRef.current !== reqBoothId) return;
+        setThumbMessage("対応していない画像形式、または読み込みに失敗しました");
+      }
+    },
+    [booth.id],
+  );
 
   // Support Ctrl+V image paste directly into the editor
   useEffect(() => {
@@ -174,22 +248,72 @@ export function BoothEditor({
     return () => window.removeEventListener("paste", onPaste);
   }, [handleFileSelected]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSnsUrlChange = (nextUrl: string) => {
+    setSnsUrl(nextUrl);
+    if (!nextUrl.trim()) {
+      // Clear stale SNS thumbnail immediately when URL is cleared
+      fetchSeqRef.current++;
+      inFlightRef.current = null;
+      lastFetchedUrlRef.current = "";
+      setFetchingThumb(false);
+      setSnsThumbnailUrl("");
+      setSnsMediaUrls([]);
+      setSnsAuthor(undefined);
+      setThumbMessage("");
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+
+    const submitBoothId = booth.id;
     const cleanedUrl = snsUrl.trim();
     const safeSnsUrl =
       cleanedUrl && isSafeHttpUrl(cleanedUrl) ? cleanedUrl : "";
+    const cleanedCustomImage =
+      customImage.trim() && isSafeImageSource(customImage.trim())
+        ? customImage.trim()
+        : "";
+
+    let finalCircleName = circleName.trim();
+    let finalThumb = safeSnsUrl ? snsThumbnailUrl : "";
+    let finalMedia = safeSnsUrl ? snsMediaUrls : [];
+    let finalAuthor = safeSnsUrl ? snsAuthor : undefined;
+
+    // Ensure immediate Enter or Save click resolves SNS thumbnail if needed
+    if (
+      safeSnsUrl &&
+      (!finalThumb || safeSnsUrl !== lastFetchedUrlRef.current)
+    ) {
+      setSaving(true);
+      const res = await handleFetchThumbnail(safeSnsUrl, false);
+      if (activeBoothIdRef.current !== submitBoothId) return;
+      setSaving(false);
+      if (res) {
+        finalThumb = res.thumbnailUrl;
+        finalMedia = res.mediaUrls;
+        if (res.authorName) {
+          finalAuthor = res.authorName;
+          if (!finalCircleName) finalCircleName = res.authorName;
+        }
+      } else {
+        finalThumb = "";
+        finalMedia = [];
+        finalAuthor = undefined;
+      }
+    }
 
     onSave({
-      boothId: booth.id,
-      circleName: circleName.trim(),
+      boothId: submitBoothId,
+      circleName: finalCircleName,
       spaceSide,
       color,
       snsUrl: safeSnsUrl,
-      customImage: customImage.trim(),
-      snsThumbnailUrl,
-      snsMediaUrls: snsMediaUrls.length > 0 ? snsMediaUrls : undefined,
-      snsAuthor,
+      customImage: cleanedCustomImage,
+      snsThumbnailUrl: finalThumb,
+      snsMediaUrls: finalMedia.length > 0 ? finalMedia : undefined,
+      snsAuthor: finalAuthor,
       memo: memo.trim(),
       updatedAt: Date.now(),
     });
@@ -201,7 +325,7 @@ export function BoothEditor({
     snsUrl.trim() && isSafeHttpUrl(snsUrl.trim()) ? snsUrl.trim() : "";
 
   return (
-    <form className="side-panel" onSubmit={handleSubmit}>
+    <form className="side-panel" onSubmit={(e) => void handleSubmit(e)}>
       <div className="panel-header">
         <div
           style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}
@@ -348,7 +472,7 @@ export function BoothEditor({
               className="text-input"
               placeholder="https://x.com/.../status/..."
               value={snsUrl}
-              onChange={(e) => setSnsUrl(e.target.value)}
+              onChange={(e) => handleSnsUrlChange(e.target.value)}
               onBlur={() => {
                 if (
                   snsUrl.trim() &&
@@ -446,7 +570,7 @@ export function BoothEditor({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/png,image/jpeg,image/webp,image/gif"
               style={{ display: "none" }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -478,7 +602,19 @@ export function BoothEditor({
                   setCustomImageUrlInput("");
                 }}
               >
-                画像を解除
+                手動画像を解除
+              </button>
+            )}
+            {!customImage && snsThumbnailUrl && (
+              <button
+                type="button"
+                className="subtle-btn"
+                onClick={() => {
+                  setSnsThumbnailUrl("");
+                  setSnsMediaUrls([]);
+                }}
+              >
+                サムネ解除
               </button>
             )}
           </div>
@@ -500,6 +636,10 @@ export function BoothEditor({
                   if (!u || isSafeHttpUrl(u)) {
                     setCustomImage(u);
                     setShowImageUrlBox(false);
+                  } else {
+                    setThumbMessage(
+                      "http:// または https:// の画像URLを指定してください",
+                    );
                   }
                 }}
               >
@@ -537,9 +677,9 @@ export function BoothEditor({
         ) : (
           <span />
         )}
-        <button type="submit" className="primary-btn">
-          <Save size={15} />
-          保存する
+        <button type="submit" className="primary-btn" disabled={saving}>
+          {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
+          {saving ? "取得・保存中..." : "保存する"}
         </button>
       </div>
     </form>

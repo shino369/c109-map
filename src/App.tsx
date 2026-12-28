@@ -26,9 +26,14 @@ import {
 } from "./types";
 
 const MAP_DATA = mapDataRaw as unknown as C109MapData;
+const ALL_BOOTHS = MAP_DATA.pages.flatMap((p) => p.booths);
+const BOOTH_BY_ID = new Map<string, MapBooth>(ALL_BOOTHS.map((b) => [b.id, b]));
+const VALID_BOOTH_IDS = new Set<string>(BOOTH_BY_ID.keys());
 
 export function App() {
-  const [store, setStore] = useState<SavedStore>(() => loadStore());
+  const [store, setStore] = useState<SavedStore>(() =>
+    loadStore(VALID_BOOTH_IDS),
+  );
   const [day, setDay] = useState<DayNumber>(1);
   const [activePageId, setActivePageId] = useState<PageId>("east123");
   const [selectedBoothId, setSelectedBoothId] = useState<string | null>(null);
@@ -62,20 +67,12 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 5000);
   }, []);
 
-  // Persist store changes to localStorage
   useEffect(() => {
     const res = saveStore(store);
     if (!res.ok && res.error) {
       showToast(res.error);
     }
   }, [store, showToast]);
-
-  const allBooths = useMemo(() => MAP_DATA.pages.flatMap((p) => p.booths), []);
-  const boothById = useMemo(() => {
-    const map = new Map<string, MapBooth>();
-    for (const b of allBooths) map.set(b.id, b);
-    return map;
-  }, [allBooths]);
 
   const activePage = useMemo(
     () =>
@@ -93,21 +90,21 @@ export function App() {
       south12: 0,
     };
     for (const entry of Object.values(dayEntries)) {
-      const b = boothById.get(entry.boothId);
+      const b = BOOTH_BY_ID.get(entry.boothId);
       if (b) counts[b.pageId]++;
     }
     return counts;
-  }, [dayEntries, boothById]);
+  }, [dayEntries]);
 
   const coloredCountOnPage = useMemo(() => {
     let n = 0;
     for (const entry of Object.values(dayEntries)) {
       if (!entry.color) continue;
-      const b = boothById.get(entry.boothId);
+      const b = BOOTH_BY_ID.get(entry.boothId);
       if (b && b.pageId === activePageId) n++;
     }
     return n;
-  }, [dayEntries, boothById, activePageId]);
+  }, [dayEntries, activePageId]);
 
   const calculatedRoute = useMemo(() => {
     if (!routeEnabled) return null;
@@ -118,12 +115,12 @@ export function App() {
   }, [routeEnabled, activePage, dayEntries, routeFilter, routeOrdering]);
 
   const searchResults = useMemo(
-    () => searchBooths(searchQuery, allBooths, dayEntries, 20),
-    [searchQuery, allBooths, dayEntries],
+    () => searchBooths(searchQuery, ALL_BOOTHS, dayEntries, 20),
+    [searchQuery, dayEntries],
   );
 
   const selectedBooth = selectedBoothId
-    ? (boothById.get(selectedBoothId) ?? null)
+    ? (BOOTH_BY_ID.get(selectedBoothId) ?? null)
     : null;
 
   const jumpToBooth = useCallback((booth: MapBooth) => {
@@ -149,10 +146,10 @@ export function App() {
           },
         },
       }));
-      const b = boothById.get(entry.boothId);
+      const b = BOOTH_BY_ID.get(entry.boothId);
       showToast(`${b?.displayId ?? entry.boothId} を保存しました`);
     },
-    [day, boothById, showToast],
+    [day, showToast],
   );
 
   const handleDeleteEntry = useCallback(
@@ -173,7 +170,7 @@ export function App() {
       });
       if (selectedBoothId === boothId) setSelectedBoothId(null);
 
-      const b = boothById.get(boothId);
+      const b = BOOTH_BY_ID.get(boothId);
       showToast(`${b?.displayId ?? boothId} を削除しました`, () => {
         setStore((prev) => ({
           ...prev,
@@ -187,7 +184,7 @@ export function App() {
         }));
       });
     },
-    [store.days, day, selectedBoothId, boothById, showToast],
+    [store.days, day, selectedBoothId, showToast],
   );
 
   const handleBoothClick = useCallback(
@@ -215,7 +212,6 @@ export function App() {
         return;
       }
 
-      // Quick-paint priority color onto booth
       const existing = dayEntries[booth.id];
       const nextEntry: BoothEntry = existing
         ? { ...existing, color: paintBrush, updatedAt: Date.now() }
@@ -285,15 +281,22 @@ export function App() {
     const a = document.createElement("a");
     a.href = url;
     a.download = `c109-map-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast("バックアップJSONを書き出しました");
   }, [store, showToast]);
 
   const handleImportJson = useCallback(
     (raw: string) => {
       try {
-        const imported = importStoreJson(raw);
+        const imported = importStoreJson(raw, VALID_BOOTH_IDS);
+        const saved = saveStore(imported);
+        if (!saved.ok) {
+          showToast(saved.error ?? "保存に失敗しました");
+          return;
+        }
         setStore(imported);
         setSelectedBoothId(null);
         showToast("バックアップJSONを読み込みました");
@@ -304,7 +307,11 @@ export function App() {
     [showToast],
   );
 
-  const totalDaySaved = Object.keys(dayEntries).length;
+  const totalDaySaved = useMemo(
+    () =>
+      Object.keys(dayEntries).filter((id) => VALID_BOOTH_IDS.has(id)).length,
+    [dayEntries],
+  );
 
   return (
     <div className="app-shell">
@@ -326,6 +333,7 @@ export function App() {
               onClick={() => {
                 setDay(d.day);
                 setSelectedBoothId(null);
+                setFocusRequest(null);
               }}
             >
               {d.day}日目
@@ -345,6 +353,7 @@ export function App() {
               onClick={() => {
                 setActivePageId(p.id);
                 setSelectedBoothId(null);
+                setFocusRequest(null);
               }}
             >
               <span>{p.shortName}</span>
@@ -356,7 +365,14 @@ export function App() {
         </div>
 
         {/* Quick Booth / Circle Search */}
-        <div className="search-wrap">
+        <div
+          className="search-wrap"
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setSearchOpen(false);
+            }
+          }}
+        >
           <Search size={15} className="search-icon" />
           <input
             type="text"
@@ -364,7 +380,6 @@ export function App() {
             placeholder="東ア12・サークル名で検索..."
             value={searchQuery}
             onFocus={() => setSearchOpen(true)}
-            onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
             onChange={(e) => {
               setSearchQuery(e.target.value);
               setSearchOpen(true);
@@ -411,8 +426,7 @@ export function App() {
                       <button
                         type="button"
                         className="search-result-btn"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
+                        onClick={() => {
                           jumpToBooth(b);
                           setSearchQuery("");
                         }}
@@ -461,6 +475,7 @@ export function App() {
           paintBrush={paintBrush}
           onPaintBrushChange={setPaintBrush}
           onBoothClick={handleBoothClick}
+          onRouteStopClick={jumpToBooth}
           routeEnabled={routeEnabled}
           onRouteToggle={() => setRouteEnabled((v) => !v)}
           routeFilter={routeFilter}
@@ -493,7 +508,7 @@ export function App() {
                 activePageId={activePageId}
                 activePageName={activePage.shortName}
                 entries={dayEntries}
-                boothById={boothById}
+                boothById={BOOTH_BY_ID}
                 selectedBoothId={selectedBoothId}
                 onSelectBooth={jumpToBooth}
                 onQuickStatus={handleQuickStatus}

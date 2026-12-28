@@ -18,7 +18,7 @@ describe("boothSearch", () => {
     expect(normalizeBoothQuery("  南 b 09b  ")).toBe("南b9");
   });
 
-  it("finds exact booth matches across all 4 pages", () => {
+  it("finds exact booth matches across all 4 pages including case-insensitive Latin blocks", () => {
     const emptyEntries: DayEntries = {};
     expect(searchBooths("東ア12", allBooths, emptyEntries)[0]?.id).toBe(
       "東ア12",
@@ -27,10 +27,21 @@ describe("boothSearch", () => {
     expect(searchBooths("東7 A1", allBooths, emptyEntries)[0]?.id).toBe(
       "東A01",
     );
+    expect(searchBooths("東7 a1", allBooths, emptyEntries)[0]?.id).toBe(
+      "東A01",
+    );
+    expect(searchBooths("東a12", allBooths, emptyEntries)[0]?.id).toBe("東A12");
     expect(searchBooths("西め73", allBooths, emptyEntries)[0]?.id).toBe(
       "西め73",
     );
     expect(searchBooths("南f31", allBooths, emptyEntries)[0]?.id).toBe("南f31");
+    expect(searchBooths("南F31", allBooths, emptyEntries)[0]?.id).toBe("南f31");
+    expect(searchBooths("南2 B12", allBooths, emptyEntries)[0]?.id).toBe(
+      "南b12",
+    );
+    // Exact case still ranks first when ambiguous without area prefix
+    expect(searchBooths("A12", allBooths, emptyEntries)[0]?.id).toBe("東A12");
+    expect(searchBooths("a12", allBooths, emptyEntries)[0]?.id).toBe("南a12");
   });
 
   it("matches saved circle names and memos", () => {

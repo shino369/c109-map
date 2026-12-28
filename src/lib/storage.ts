@@ -1,3 +1,4 @@
+import { isSafeHttpUrl } from "./snsThumbnail";
 import type {
   BoothEntry,
   BoothStatus,
@@ -17,6 +18,27 @@ const VALID_COLORS = new Set<string>([
   "grey",
 ]);
 const VALID_SIDES = new Set<string>(["", "a", "b", "ab"]);
+const FORBIDDEN_KEYS = new Set<string>([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const MAX_IMAGE_DATA_URL_LEN = 500_000;
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isSafeImageSource(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (isSafeHttpUrl(trimmed)) return trimmed.length <= 2000;
+  if (
+    trimmed.length <= MAX_IMAGE_DATA_URL_LEN &&
+    SAFE_DATA_IMAGE_RE.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function createEmptyStore(): SavedStore {
   return {
@@ -30,7 +52,7 @@ export function createEmptyStore(): SavedStore {
 }
 
 function sanitizeEntry(boothId: string, raw: unknown): BoothEntry | null {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const color: BoothStatus =
     typeof r.color === "string" && VALID_COLORS.has(r.color)
@@ -42,17 +64,23 @@ function sanitizeEntry(boothId: string, raw: unknown): BoothEntry | null {
       : "";
   const circleName =
     typeof r.circleName === "string" ? r.circleName.slice(0, 120) : "";
-  const snsUrl = typeof r.snsUrl === "string" ? r.snsUrl.slice(0, 500) : "";
-  const customImage = typeof r.customImage === "string" ? r.customImage : "";
-  const snsThumbnailUrl =
+  const rawSnsUrl =
+    typeof r.snsUrl === "string" ? r.snsUrl.trim().slice(0, 500) : "";
+  const snsUrl = rawSnsUrl && isSafeHttpUrl(rawSnsUrl) ? rawSnsUrl : "";
+  const rawCustomImage =
+    typeof r.customImage === "string" ? r.customImage.trim() : "";
+  const customImage =
+    rawCustomImage && isSafeImageSource(rawCustomImage) ? rawCustomImage : "";
+  const rawThumb =
     typeof r.snsThumbnailUrl === "string"
-      ? r.snsThumbnailUrl.slice(0, 1000)
+      ? r.snsThumbnailUrl.trim().slice(0, 1000)
       : "";
+  const snsThumbnailUrl = rawThumb && isSafeHttpUrl(rawThumb) ? rawThumb : "";
   const snsAuthor =
     typeof r.snsAuthor === "string" ? r.snsAuthor.slice(0, 120) : undefined;
   const snsMediaUrls = Array.isArray(r.snsMediaUrls)
     ? r.snsMediaUrls
-        .filter((u): u is string => typeof u === "string")
+        .filter((u): u is string => typeof u === "string" && isSafeHttpUrl(u))
         .slice(0, 8)
     : undefined;
   const memo = typeof r.memo === "string" ? r.memo.slice(0, 500) : "";
@@ -76,21 +104,33 @@ function sanitizeEntry(boothId: string, raw: unknown): BoothEntry | null {
   };
 }
 
-function sanitizeDayEntries(raw: unknown): DayEntries {
-  if (!raw || typeof raw !== "object") return {};
-  const out: DayEntries = {};
+function sanitizeDayEntries(
+  raw: unknown,
+  validBoothIds?: ReadonlySet<string>,
+): DayEntries {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: DayEntries = Object.create(null);
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (validBoothIds && !validBoothIds.has(key)) continue;
     const entry = sanitizeEntry(key, val);
-    if (entry) out[key] = entry;
+    if (entry) {
+      Object.defineProperty(out, key, {
+        value: entry,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
   }
   return out;
 }
 
-export function loadStore(): SavedStore {
+export function loadStore(validBoothIds?: ReadonlySet<string>): SavedStore {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createEmptyStore();
-    return importStoreJson(raw);
+    return importStoreJson(raw, validBoothIds);
   } catch {
     return createEmptyStore();
   }
@@ -115,19 +155,27 @@ export function exportStoreJson(store: SavedStore): string {
   return JSON.stringify(store, null, 2);
 }
 
-export function importStoreJson(raw: string): SavedStore {
+export function importStoreJson(
+  raw: string,
+  validBoothIds?: ReadonlySet<string>,
+): SavedStore {
   const parsed = JSON.parse(raw) as unknown;
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Invalid JSON structure");
   }
   const obj = parsed as Record<string, unknown>;
-  if (obj.version !== 1 || !obj.days || typeof obj.days !== "object") {
+  if (
+    obj.version !== 1 ||
+    !obj.days ||
+    typeof obj.days !== "object" ||
+    Array.isArray(obj.days)
+  ) {
     throw new Error("Invalid C109 map backup format");
   }
   const daysObj = obj.days as Record<string, unknown>;
   const result = createEmptyStore();
   for (const d of [1, 2, 3] as DayNumber[]) {
-    result.days[d] = sanitizeDayEntries(daysObj[String(d)]);
+    result.days[d] = sanitizeDayEntries(daysObj[String(d)], validBoothIds);
   }
   return result;
 }
@@ -141,6 +189,13 @@ export async function compressImageFile(
   maxDim = 640,
   quality = 0.82,
 ): Promise<string> {
+  if (
+    file.type &&
+    (!file.type.startsWith("image/") || file.type === "image/svg+xml")
+  ) {
+    throw new Error("Unsupported image format");
+  }
+
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
@@ -149,10 +204,13 @@ export async function compressImageFile(
   });
 
   if (typeof Image === "undefined" || typeof document === "undefined") {
+    if (!isSafeImageSource(dataUrl)) {
+      throw new Error("Unsupported image data");
+    }
     return dataUrl;
   }
 
-  return await new Promise<string>((resolve) => {
+  return await new Promise<string>((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
       const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -163,18 +221,21 @@ export async function compressImageFile(
       canvas.height = h;
       const ctx = canvas.getContext("2d");
       if (!ctx) {
-        resolve(dataUrl);
+        reject(new Error("Canvas context unavailable"));
         return;
       }
       ctx.drawImage(img, 0, 0, w, h);
       const webp = canvas.toDataURL("image/webp", quality);
-      if (webp.startsWith("data:image/webp")) {
-        resolve(webp);
-      } else {
-        resolve(canvas.toDataURL("image/jpeg", quality));
+      const encoded = webp.startsWith("data:image/webp")
+        ? webp
+        : canvas.toDataURL("image/jpeg", quality);
+      if (!isSafeImageSource(encoded)) {
+        reject(new Error("Encoded image exceeds safe size limit"));
+        return;
       }
+      resolve(encoded);
     };
-    img.onerror = () => resolve(dataUrl);
+    img.onerror = () => reject(new Error("Failed to decode image file"));
     img.src = dataUrl;
   });
 }

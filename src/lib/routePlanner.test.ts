@@ -37,7 +37,7 @@ describe("routePlanner", () => {
     expect(route!.segments).toHaveLength(4);
     expect(route!.svgDistance).toBeGreaterThan(200);
     expect(route!.metersEstimate).toBeGreaterThan(50);
-    // Every segment should have at least 2 points and stay within page viewBox
+
     const [vx, vy, vw, vh] = east123.viewBox;
     for (const seg of route!.segments) {
       expect(seg.length).toBeGreaterThanOrEqual(2);
@@ -48,6 +48,59 @@ describe("routePlanner", () => {
         expect(y).toBeLessThanOrEqual(vy + vh + 5);
       }
     }
+  });
+
+  it("keeps East 1-3 narrow vertical island aisles open between facing booths", () => {
+    const east123 = mapData.pages.find((p) => p.id === "east123")!;
+    // 東イ35 (left side of イ) directly faces 東ウ22 (right side of ウ) across a 4.0-unit vertical aisle
+    const entries = {
+      東イ35: makeEntry("東イ35", "red"),
+      東ウ22: makeEntry("東ウ22", "red"),
+    };
+    const route = calculateWalkableRoute(east123, entries, {
+      filter: "unbought",
+      ordering: "shortest",
+    });
+
+    expect(route).not.toBeNull();
+    expect(route!.stops).toHaveLength(2);
+    // Direct aisle hop across facing booths should be short (< 40 SVG units, not 100+ detouring to cross-aisle)
+    expect(route!.svgDistance).toBeLessThan(40);
+  });
+
+  it("terminates quickly and visits all stops for n > 13 booths (2-opt heuristic TSP)", () => {
+    const east123 = mapData.pages.find((p) => p.id === "east123")!;
+    const ids = [
+      "東ア05",
+      "東ア25",
+      "東ア55",
+      "東ア80",
+      "東イ10",
+      "東ウ20",
+      "東オ35",
+      "東ケ12",
+      "東シ45",
+      "東セ05",
+      "東タ22",
+      "東ト50",
+      "東ナ15",
+      "東ヒ30",
+      "東マ40",
+      "東ユ12",
+    ];
+    const entries = Object.fromEntries(
+      ids.map((id) => [id, makeEntry(id, "red")]),
+    );
+
+    const route = calculateWalkableRoute(east123, entries, {
+      filter: "unbought",
+      ordering: "shortest",
+    });
+
+    expect(route).not.toBeNull();
+    expect(route!.stops).toHaveLength(16);
+    expect(new Set(route!.stops.map((s) => s.booth.id)).size).toBe(16);
+    expect(route!.segments).toHaveLength(15);
   });
 
   it("respects priority_groups ordering (red before yellow before blue)", () => {
@@ -66,7 +119,6 @@ describe("routePlanner", () => {
     });
 
     expect(route).not.toBeNull();
-    // Green excluded under unbought filter
     expect(route!.stops.map((s) => s.entry.color)).toEqual([
       "red",
       "red",

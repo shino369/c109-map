@@ -25,7 +25,11 @@ const METERS_PER_SVG_UNIT: Record<PageId, number> = {
   south12: 0.19,
 };
 
-const CELL_SIZE = 4.5;
+/**
+ * Fine navigation cell size (2.2 SVG units) ensures even East 1-3's narrowest
+ * vertical island aisles (3.6 SVG units) remain open and walkable.
+ */
+const CELL_SIZE = 2.2;
 const SQRT2 = Math.SQRT2;
 const DIRS: [number, number, number][] = [
   [1, 0, 1],
@@ -90,16 +94,14 @@ function buildNavGrid(page: MapPage): NavGrid {
     }
   };
 
-  // Mark all booth cells as obstacles (slight inset preserves narrow aisles cleanly)
   for (const b of page.booths) {
-    markRect(b.x, b.y, b.x + b.w, b.y + b.h, 0.7);
+    markRect(b.x, b.y, b.x + b.w, b.y + b.h, 0.55);
   }
 
-  // Mark structural walls (skip thin tiny pillars <= 8x8 that don't block pedestrian flow)
   for (const w of page.walls) {
     const [wx, wy, ww, wh] = w.bbox;
     if (ww > 10 || wh > 10) {
-      markRect(wx, wy, wx + ww, wy + wh, 1.0);
+      markRect(wx, wy, wx + ww, wy + wh, 0.8);
     }
   }
 
@@ -133,7 +135,7 @@ function findNearestWalkableCell(grid: NavGrid, x: number, y: number): number {
   let bestIdx = startIdx;
   let bestDist = Infinity;
 
-  for (let radius = 1; radius <= 18; radius++) {
+  for (let radius = 1; radius <= 24; radius++) {
     for (let dr = -radius; dr <= radius; dr++) {
       for (let dc = -radius; dc <= radius; dc++) {
         if (Math.abs(dr) !== radius && Math.abs(dc) !== radius) continue;
@@ -156,7 +158,6 @@ function findNearestWalkableCell(grid: NavGrid, x: number, y: number): number {
   return startIdx;
 }
 
-/** Check line-of-sight on the nav grid so string-pulled segments stay strictly in walkable aisles */
 function hasLineOfSight(grid: NavGrid, idxA: number, idxB: number): boolean {
   const c0 = idxA % grid.cols;
   const r0 = Math.floor(idxA / grid.cols);
@@ -187,7 +188,6 @@ function smoothCellPath(grid: NavGrid, cells: number[]): [number, number][] {
   let anchor = 0;
   while (anchor < cells.length - 1) {
     let next = anchor + 1;
-    // Greedy furthest line-of-sight jump
     for (let probe = cells.length - 1; probe > anchor + 1; probe--) {
       if (hasLineOfSight(grid, cells[anchor], cells[probe])) {
         next = probe;
@@ -202,7 +202,6 @@ function smoothCellPath(grid: NavGrid, cells: number[]): [number, number][] {
   );
 }
 
-/** Binary min-heap specialized for Dijkstra (node index + Float64 cost) */
 class MinHeap {
   private nodes: number[] = [];
   private costs: number[] = [];
@@ -304,7 +303,6 @@ function runDijkstraFrom(
       if (nc < 0 || nc >= grid.cols || nr < 0 || nr >= grid.rows) continue;
       const next = nr * grid.cols + nc;
       if (grid.blocked[next]) continue;
-      // Prevent corner cutting across diagonal obstacles
       if (dc !== 0 && dr !== 0) {
         if (
           grid.blocked[cr * grid.cols + nc] ||
@@ -417,7 +415,7 @@ function solveHeldKarp(dist: number[][], fixedStart: number | null): number[] {
   return order;
 }
 
-/** Multi-start Nearest Neighbor + 2-opt open-path TSP for n > 13 */
+/** Multi-start Nearest Neighbor + symmetric 2-opt open-path TSP for n > 13 */
 function solveHeuristicTsp(
   dist: number[][],
   fixedStart: number | null,
@@ -431,10 +429,11 @@ function solveHeuristicTsp(
 
   const twoOpt = (ord: number[], lockFirst: boolean): number[] => {
     const best = [...ord];
-    let improved = true;
     const minI = lockFirst ? 1 : 0;
-    while (improved) {
-      improved = false;
+    const maxPasses = 200;
+
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let improved = false;
       for (let i = minI; i < best.length - 1; i++) {
         for (let k = i + 1; k < best.length; k++) {
           const prevI = i > 0 ? dist[best[i - 1]][best[i]] : 0;
@@ -453,6 +452,7 @@ function solveHeuristicTsp(
           }
         }
       }
+      if (!improved) break;
     }
     return best;
   };
@@ -518,7 +518,6 @@ export function calculateWalkableRoute(
   const boothMap = new Map<string, MapBooth>();
   for (const b of page.booths) boothMap.set(b.id, b);
 
-  // Gather eligible colored targets on this page
   const targets: {
     booth: MapBooth;
     entry: BoothEntry;
@@ -543,7 +542,6 @@ export function calculateWalkableRoute(
   const accessCells = targets.map((t) =>
     findNearestWalkableCell(grid, t.center[0], t.center[1]),
   );
-  const targetCellSet = new Set<number>(accessCells);
 
   const n = targets.length;
   const distMatrix: number[][] = Array.from({ length: n }, () =>
@@ -554,27 +552,38 @@ export function calculateWalkableRoute(
     () => new Array<[number, number][] | null>(n).fill(null),
   );
 
+  // Compute strictly symmetric pairwise aisle paths (only upper triangle j > i)
   for (let i = 0; i < n; i++) {
-    const { prev } = runDijkstraFrom(grid, accessCells[i], targetCellSet);
     distMatrix[i][i] = 0;
-    for (let j = 0; j < n; j++) {
-      if (i === j) continue;
+    if (i === n - 1) break;
+
+    const remainingTargets = new Set<number>();
+    for (let j = i + 1; j < n; j++) remainingTargets.add(accessCells[j]);
+
+    const { prev } = runDijkstraFrom(grid, accessCells[i], remainingTargets);
+
+    for (let j = i + 1; j < n; j++) {
       const pts = reconstructPath(grid, prev, accessCells[i], accessCells[j]);
       if (pts) {
+        const len = polylineLength(pts);
         pathMatrix[i][j] = pts;
-        distMatrix[i][j] = polylineLength(pts);
+        pathMatrix[j][i] = [...pts].reverse();
+        distMatrix[i][j] = len;
+        distMatrix[j][i] = len;
       } else {
-        // Fallback straight segment if a booth is completely enclosed
         const fallback: [number, number][] = [
           targets[i].center,
           targets[j].center,
         ];
-        pathMatrix[i][j] = fallback;
-        distMatrix[i][j] =
+        const fallbackDist =
           Math.hypot(
             targets[i].center[0] - targets[j].center[0],
             targets[i].center[1] - targets[j].center[1],
           ) * 1.5;
+        pathMatrix[i][j] = fallback;
+        pathMatrix[j][i] = [targets[j].center, targets[i].center];
+        distMatrix[i][j] = fallbackDist;
+        distMatrix[j][i] = fallbackDist;
       }
     }
   }
@@ -585,7 +594,6 @@ export function calculateWalkableRoute(
 
   let order: number[];
   if (options.ordering === "priority") {
-    // Partition by priority rank (red -> yellow -> blue -> green -> grey)
     const groups = new Map<number, number[]>();
     targets.forEach((t, idx) => {
       const rank = t.entry.color ? PRIORITY_META[t.entry.color].rank : 99;
@@ -607,7 +615,6 @@ export function calculateWalkableRoute(
       ) {
         fixedStart = startIdx;
       } else if (prevTail !== null) {
-        // Start this priority tier at whichever booth is closest to the previous tier's final booth
         let bestCand = groupIndices[0];
         let bestD = Infinity;
         for (const gi of groupIndices) {
@@ -647,7 +654,6 @@ export function calculateWalkableRoute(
       targets[a].center,
       targets[b].center,
     ];
-    // Connect smoothly from booth A center -> aislePath -> booth B center
     const fullSeg: [number, number][] = [
       targets[a].center,
       ...aislePath,
