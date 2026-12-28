@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { isShutterMaeBooth } from "../lib/shutterBooths";
 import {
   isSafeHttpUrl,
   resolveSnsThumbnail,
@@ -403,7 +404,11 @@ export function BoothEditor({
               </span>
               <span className="panel-subtitle">
                 {booth.hall}
-                {booth.isWall ? " · 壁" : ""}
+                {isShutterMaeBooth(booth)
+                  ? " · シャッター前"
+                  : booth.isWall
+                    ? " · 壁"
+                    : ""}
               </span>
             </h2>
           </div>

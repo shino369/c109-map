@@ -148,4 +148,53 @@ describe("routePlanner", () => {
     expect(route).not.toBeNull();
     expect(route!.stops).toHaveLength(2);
   });
+
+  it("excludes shutter-mae booths when excludeShutterMae is true while keeping indoor wall and island booths", () => {
+    const east123 = mapData.pages.find((p) => p.id === "east123")!;
+    const entries = {
+      東ア48: makeEntry("東ア48", "red"), // shutter-mae (East 2 north)
+      東ア65: makeEntry("東ア65", "red"), // shutter-mae (East 3 north)
+      東ア55: makeEntry("東ア55", "red"), // normal indoor wall
+      東ナ28: makeEntry("東ナ28", "red"), // island
+      東ナ26: makeEntry("東ナ26", "yellow"), // island
+    };
+
+    const withShutter = calculateWalkableRoute(east123, entries, {
+      filter: "unbought",
+      ordering: "shortest",
+      excludeShutterMae: false,
+    });
+    expect(withShutter).not.toBeNull();
+    expect(withShutter!.stops).toHaveLength(5);
+    expect(withShutter!.excludedShutterCount).toBe(0);
+
+    const withoutShutter = calculateWalkableRoute(east123, entries, {
+      filter: "unbought",
+      ordering: "shortest",
+      excludeShutterMae: true,
+    });
+    expect(withoutShutter).not.toBeNull();
+    expect(withoutShutter!.stops).toHaveLength(3);
+    expect(withoutShutter!.excludedShutterCount).toBe(2);
+    const stopIds = withoutShutter!.stops.map((s) => s.booth.id);
+    expect(stopIds).not.toContain("東ア48");
+    expect(stopIds).not.toContain("東ア65");
+    expect(stopIds).toContain("東ア55");
+    expect(stopIds).toContain("東ナ28");
+    expect(stopIds).toContain("東ナ26");
+
+    // Returns null if fewer than 2 non-shutter booths remain
+    const mostlyShutter = {
+      東ア48: makeEntry("東ア48", "red"),
+      東ア65: makeEntry("東ア65", "red"),
+      東ナ28: makeEntry("東ナ28", "red"),
+    };
+    expect(
+      calculateWalkableRoute(east123, mostlyShutter, {
+        filter: "unbought",
+        ordering: "shortest",
+        excludeShutterMae: true,
+      }),
+    ).toBeNull();
+  });
 });

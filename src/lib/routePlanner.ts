@@ -1,4 +1,5 @@
 import { boothCenter } from "./mapHitTest";
+import { isShutterMaeBooth } from "./shutterBooths";
 import {
   PRIORITY_META,
   type BoothEntry,
@@ -15,6 +16,7 @@ import {
 export interface RouteOptions {
   filter: RouteFilter;
   ordering: RouteOrdering;
+  excludeShutterMae?: boolean;
   startBoothId?: string | null;
 }
 
@@ -536,6 +538,8 @@ export function calculateWalkableRoute(
     entry: BoothEntry;
     center: [number, number];
   }[] = [];
+  let excludedShutterCount = 0;
+
   for (const entry of Object.values(entries)) {
     if (!entry.color) continue;
     if (
@@ -546,6 +550,10 @@ export function calculateWalkableRoute(
     }
     const booth = boothMap.get(entry.boothId);
     if (!booth) continue;
+    if (options.excludeShutterMae && isShutterMaeBooth(booth)) {
+      excludedShutterCount++;
+      continue;
+    }
     targets.push({ booth, entry, center: boothCenter(booth) });
   }
 
@@ -716,5 +724,6 @@ export function calculateWalkableRoute(
     segments,
     svgDistance: Math.round(totalSvgDist),
     metersEstimate,
+    excludedShutterCount,
   };
 }

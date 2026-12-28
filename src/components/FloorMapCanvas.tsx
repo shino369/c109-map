@@ -23,6 +23,7 @@ import {
   getPageCache,
 } from "../lib/mapCanvasRenderer";
 import { hitTestBooth } from "../lib/mapHitTest";
+import { isShutterMaeBooth } from "../lib/shutterBooths";
 import {
   PRIORITY_LIST,
   PRIORITY_META,
@@ -62,6 +63,9 @@ interface FloorMapCanvasProps {
   onRouteFilterChange: (f: RouteFilter) => void;
   routeOrdering: RouteOrdering;
   onRouteOrderingChange: (o: RouteOrdering) => void;
+  excludeShutterMae: boolean;
+  onExcludeShutterMaeToggle: () => void;
+  excludedShutterOnPage: number;
   route: CalculatedRoute | null;
   coloredCountOnPage: number;
   isPreviewVisible: (boothId: string) => boolean;
@@ -127,6 +131,9 @@ export function FloorMapCanvas({
   onRouteFilterChange,
   routeOrdering,
   onRouteOrderingChange,
+  excludeShutterMae,
+  onExcludeShutterMaeToggle,
+  excludedShutterOnPage,
   route,
   coloredCountOnPage,
   isPreviewVisible,
@@ -509,6 +516,33 @@ export function FloorMapCanvas({
 
   useEffect(() => clearLongPress, [clearLongPress, page.id]);
 
+  // Prevent trailing browser click events after canvas pointerup / long-press from
+  // hitting newly mounted overlays (e.g. BoothEditor's preview button on touchscreens)
+  const ghostClickCleanupRef = useRef<(() => void) | null>(null);
+  const suppressNextGhostClick = useCallback(() => {
+    ghostClickCleanupRef.current?.();
+    const blockClick = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cleanup();
+    };
+    const cancelOnNextPointer = () => cleanup();
+    const timer = window.setTimeout(() => cleanup(), 450);
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("click", blockClick, true);
+      window.removeEventListener("pointerdown", cancelOnNextPointer, true);
+      if (ghostClickCleanupRef.current === cleanup) {
+        ghostClickCleanupRef.current = null;
+      }
+    };
+    window.addEventListener("click", blockClick, true);
+    window.addEventListener("pointerdown", cancelOnNextPointer, true);
+    ghostClickCleanupRef.current = cleanup;
+  }, []);
+
+  useEffect(() => () => ghostClickCleanupRef.current?.(), []);
+
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{
     dist: number;
@@ -658,6 +692,7 @@ export function FloorMapCanvas({
           if (typeof navigator !== "undefined" && navigator.vibrate) {
             navigator.vibrate(12);
           }
+          suppressNextGhostClick();
           onOpenLightbox({
             booth: hit,
             entry: latestEntry,
@@ -756,6 +791,9 @@ export function FloorMapCanvas({
       clearLongPress();
       const wasLongPress = dragRef.current.longPressed;
       dragRef.current.longPressed = false;
+      if (wasLongPress) {
+        suppressNextGhostClick();
+      }
       if (dragRef.current.active) {
         const wasDrag = dragRef.current.moved;
         const heldMs = performance.now() - dragRef.current.startTime;
@@ -765,7 +803,10 @@ export function FloorMapCanvas({
         if (!wasDrag && !wasLongPress && heldMs < LONG_PRESS_MS) {
           const [wx, wy] = clientToWorld(e.clientX, e.clientY);
           const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
-          if (hit) onBoothClick(hit);
+          if (hit) {
+            suppressNextGhostClick();
+            onBoothClick(hit);
+          }
         }
       }
     }
@@ -979,6 +1020,16 @@ export function FloorMapCanvas({
                       優先度順
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    className={`route-shutter-btn ${excludeShutterMae ? "is-active" : ""}`}
+                    aria-pressed={excludeShutterMae}
+                    onClick={onExcludeShutterMaeToggle}
+                    title="屋外待機となる大型搬入シャッター前サークルをルート計算から除外します"
+                  >
+                    シャッター前除外
+                  </button>
                 </>
               )}
             </div>
@@ -989,6 +1040,8 @@ export function FloorMapCanvas({
                   <div className="route-summary">
                     {route.stops.length}件を通路沿いに接続 · 目安 約
                     {route.metersEstimate}m
+                    {route.excludedShutterCount > 0 &&
+                      `（シャッター前 ${route.excludedShutterCount}件除外）`}
                   </div>
                   <div className="route-stops-strip">
                     {route.stops.map((s) => {
@@ -1018,7 +1071,9 @@ export function FloorMapCanvas({
                 <div className="route-summary">
                   {coloredCountOnPage < 2
                     ? "このホールで2つ以上のブースに色を付けると最短ルートを表示します"
-                    : "未購入（赤・黄・青）のブースが2件以上必要です"}
+                    : excludeShutterMae && excludedShutterOnPage > 0
+                      ? `シャッター前（${excludedShutterOnPage}件）を除外中のため、屋内対象が2件未満です`
+                      : "未購入（赤・黄・青）のブースが2件以上必要です"}
                 </div>
               ))}
           </div>
@@ -1220,7 +1275,11 @@ export function FloorMapCanvas({
                 }}
               >
                 {hoveredBooth.hall}
-                {hoveredBooth.isWall ? " 壁" : ""}
+                {isShutterMaeBooth(hoveredBooth)
+                  ? " シャッター前"
+                  : hoveredBooth.isWall
+                    ? " 壁"
+                    : ""}
               </span>
             </div>
             <div className="map-tooltip-circle">
@@ -1391,11 +1450,14 @@ export function FloorMapCanvas({
                     優先順
                   </button>
                 </div>
-                {route && (
-                  <span className="route-summary">
-                    {route.stops.length}件・約{route.metersEstimate}m
-                  </span>
-                )}
+                <button
+                  type="button"
+                  className={`route-shutter-btn ${excludeShutterMae ? "is-active" : ""}`}
+                  aria-pressed={excludeShutterMae}
+                  onClick={onExcludeShutterMaeToggle}
+                >
+                  シャッター除外
+                </button>
               </div>
               <button
                 type="button"
@@ -1408,33 +1470,42 @@ export function FloorMapCanvas({
             </div>
 
             {route ? (
-              <div className="route-stops-strip">
-                {route.stops.map((s) => {
-                  const meta = s.entry.color
-                    ? PRIORITY_META[s.entry.color]
-                    : null;
-                  return (
-                    <button
-                      key={s.booth.id}
-                      type="button"
-                      className="route-stop-chip"
-                      onClick={() => onRouteStopClick(s.booth)}
-                    >
-                      <span
-                        className="color-dot"
-                        style={{ background: meta?.fill ?? "#1d4ed8" }}
-                      />
-                      <span className="tabular">{s.order}.</span>
-                      <span>{s.booth.displayId}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                <div className="route-summary">
+                  {route.stops.length}件・約{route.metersEstimate}m
+                  {route.excludedShutterCount > 0 &&
+                    `（シャッター前 ${route.excludedShutterCount}件除外）`}
+                </div>
+                <div className="route-stops-strip">
+                  {route.stops.map((s) => {
+                    const meta = s.entry.color
+                      ? PRIORITY_META[s.entry.color]
+                      : null;
+                    return (
+                      <button
+                        key={s.booth.id}
+                        type="button"
+                        className="route-stop-chip"
+                        onClick={() => onRouteStopClick(s.booth)}
+                      >
+                        <span
+                          className="color-dot"
+                          style={{ background: meta?.fill ?? "#1d4ed8" }}
+                        />
+                        <span className="tabular">{s.order}.</span>
+                        <span>{s.booth.displayId}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
             ) : (
               <div className="route-summary">
                 {coloredCountOnPage < 2
                   ? "2つ以上のブースに色を付けると最短ルートを表示"
-                  : "未購入（赤・黄・青）が2件以上必要です"}
+                  : excludeShutterMae && excludedShutterOnPage > 0
+                    ? `シャッター前(${excludedShutterOnPage}件)除外中のため対象2件未満`
+                    : "未購入（赤・黄・青）が2件以上必要です"}
               </div>
             )}
           </div>

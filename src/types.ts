@@ -123,6 +123,8 @@ export interface CalculatedRoute {
   svgDistance: number;
   /** Approximate walking distance in meters */
   metersEstimate: number;
+  /** Number of shutter-mae booths omitted when excludeShutterMae is active */
+  excludedShutterCount: number;
 }
 
 export interface PriorityMeta {

@@ -15,6 +15,7 @@ import { FloorMapCanvas, type PaintBrush } from "./components/FloorMapCanvas";
 import { IncomingShareModal, TransferModal } from "./components/TransferModal";
 import { searchBooths } from "./lib/boothSearch";
 import { calculateWalkableRoute } from "./lib/routePlanner";
+import { isShutterMaeBooth } from "./lib/shutterBooths";
 import { isSafeHttpUrl } from "./lib/snsThumbnail";
 import {
   countStoreEntries,
@@ -62,6 +63,7 @@ export function App() {
   const [routeEnabled, setRouteEnabled] = useState(false);
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("unbought");
   const [routeOrdering, setRouteOrdering] = useState<RouteOrdering>("shortest");
+  const [excludeShutterMae, setExcludeShutterMae] = useState(true);
 
   // Floating map image preview visibility state (global show/hide all + per-booth overrides)
   const [showAllPreviews, setShowAllPreviews] = useState(true);
@@ -218,13 +220,38 @@ export function App() {
     return n;
   }, [dayEntries, activePageId]);
 
+  const excludedShutterOnPage = useMemo(() => {
+    if (!excludeShutterMae) return 0;
+    let n = 0;
+    for (const entry of Object.values(dayEntries)) {
+      if (!entry.color) continue;
+      if (
+        routeFilter === "unbought" &&
+        (entry.color === "green" || entry.color === "grey")
+      ) {
+        continue;
+      }
+      const b = BOOTH_BY_ID.get(entry.boothId);
+      if (b && b.pageId === activePageId && isShutterMaeBooth(b)) n++;
+    }
+    return n;
+  }, [dayEntries, activePageId, routeFilter, excludeShutterMae]);
+
   const calculatedRoute = useMemo(() => {
     if (!routeEnabled) return null;
     return calculateWalkableRoute(activePage, dayEntries, {
       filter: routeFilter,
       ordering: routeOrdering,
+      excludeShutterMae,
     });
-  }, [routeEnabled, activePage, dayEntries, routeFilter, routeOrdering]);
+  }, [
+    routeEnabled,
+    activePage,
+    dayEntries,
+    routeFilter,
+    routeOrdering,
+    excludeShutterMae,
+  ]);
 
   const searchResults = useMemo(
     () => searchBooths(searchQuery, ALL_BOOTHS, dayEntries, 20),
@@ -796,6 +823,9 @@ export function App() {
           onRouteFilterChange={setRouteFilter}
           routeOrdering={routeOrdering}
           onRouteOrderingChange={setRouteOrdering}
+          excludeShutterMae={excludeShutterMae}
+          onExcludeShutterMaeToggle={() => setExcludeShutterMae((v) => !v)}
+          excludedShutterOnPage={excludedShutterOnPage}
           route={calculatedRoute}
           coloredCountOnPage={coloredCountOnPage}
           isPreviewVisible={isPreviewVisible}
@@ -961,7 +991,11 @@ export function App() {
                   )}
                   <span className="panel-subtitle">
                     {lightboxItem.booth.hall}
-                    {lightboxItem.booth.isWall ? " · 壁" : ""}
+                    {isShutterMaeBooth(lightboxItem.booth)
+                      ? " · シャッター前"
+                      : lightboxItem.booth.isWall
+                        ? " · 壁"
+                        : ""}
                   </span>
                 </div>
                 <div className="lightbox-circle-heading">

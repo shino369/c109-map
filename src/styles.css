@@ -611,7 +611,39 @@ select:focus-visible {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   backdrop-filter: blur(8px);
-  max-width: min(460px, calc(100vw - 24px));
+  max-width: min(560px, calc(100vw - 24px));
+}
+
+.route-shutter-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  height: 29px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+.route-shutter-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.route-shutter-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .route-bar-row {
@@ -1773,6 +1805,12 @@ select:focus-visible {
     white-space: nowrap;
     flex-shrink: 0;
     font-size: 0.76rem;
+  }
+
+  .mobile-dock-tray .route-shutter-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 0.75rem;
   }
 
   .mobile-tray-close {
