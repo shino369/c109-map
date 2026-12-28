@@ -65,6 +65,7 @@ export function App() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
@@ -75,6 +76,13 @@ export function App() {
 
   const prevPriorityRef = useRef<Record<string, PriorityColor>>({});
   const toastTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (mobileSearchOpen) {
+      window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [mobileSearchOpen]);
 
   const showToast = useCallback((message: string, undo?: () => void) => {
     if (toastTimerRef.current !== null)
@@ -227,6 +235,7 @@ export function App() {
       nonce: (prev?.nonce ?? 0) + 1,
     }));
     setSearchOpen(false);
+    setMobileSearchOpen(false);
   }, []);
 
   const handleCloseSidePanel = useCallback(() => {
@@ -448,8 +457,12 @@ export function App() {
           <span className="brand-sub">12/29–31 有明</span>
         </div>
 
-        {/* Day Segmented Switcher */}
-        <div className="segmented" role="tablist" aria-label="開催日">
+        {/* Desktop Day Segmented Switcher */}
+        <div
+          className="segmented desktop-day-tabs"
+          role="tablist"
+          aria-label="開催日"
+        >
           {MAP_DATA.dates.map((d) => (
             <button
               key={d.day}
@@ -468,8 +481,30 @@ export function App() {
           ))}
         </div>
 
+        {/* Mobile Compact Day Select */}
+        <select
+          className="mobile-day-select"
+          aria-label="開催日"
+          value={day}
+          onChange={(e) => {
+            setDay(Number(e.target.value) as DayNumber);
+            setSelectedBoothId(null);
+            setFocusRequest(null);
+          }}
+        >
+          {MAP_DATA.dates.map((d) => (
+            <option key={d.day} value={d.day}>
+              {d.day}日目
+            </option>
+          ))}
+        </select>
+
         {/* Hall / Page Segmented Switcher */}
-        <div className="segmented" role="tablist" aria-label="ホール切替">
+        <div
+          className="segmented hall-tabs"
+          role="tablist"
+          aria-label="ホール切替"
+        >
           {MAP_DATA.pages.map((p) => (
             <button
               key={p.id}
@@ -491,9 +526,9 @@ export function App() {
           ))}
         </div>
 
-        {/* Quick Booth / Circle Search */}
+        {/* Quick Booth / Circle Search (always shown on desktop, expandable on mobile) */}
         <div
-          className="search-wrap"
+          className={`search-wrap ${mobileSearchOpen ? "is-mobile-open" : ""}`}
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
               setSearchOpen(false);
@@ -502,6 +537,7 @@ export function App() {
         >
           <Search size={15} className="search-icon" />
           <input
+            ref={searchInputRef}
             type="text"
             className="search-input"
             placeholder="東ア12・サークル名で検索..."
@@ -518,6 +554,7 @@ export function App() {
                 setSearchQuery("");
               } else if (e.key === "Escape") {
                 setSearchOpen(false);
+                setMobileSearchOpen(false);
               }
             }}
           />
@@ -581,32 +618,45 @@ export function App() {
           )}
         </div>
 
-        {/* Share / Phone Transfer Button */}
-        <button
-          type="button"
-          className="topbar-toggle"
-          onClick={() => setTransferOpen(true)}
-          title="PCからスマホへ転送・QRコード・JSON書き出し"
-        >
-          <Share2 size={15} />
-          <span>共有・転送</span>
-        </button>
+        {/* Right Action Buttons */}
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className={`topbar-toggle mobile-search-btn ${mobileSearchOpen ? "is-open" : ""}`}
+            aria-label="スペース検索を開く"
+            onClick={() => setMobileSearchOpen((v) => !v)}
+          >
+            <Search size={16} />
+          </button>
 
-        {/* Checklist Panel Toggle */}
-        <button
-          type="button"
-          className={`topbar-toggle ${panelOpen ? "is-open" : ""}`}
-          onClick={() => {
-            if (panelOpen && selectedBoothId) {
-              setSelectedBoothId(null);
-            } else {
-              setPanelOpen((v) => !v);
-            }
-          }}
-        >
-          <ListChecks size={16} />
-          <span className="tabular">リスト ({totalDaySaved})</span>
-        </button>
+          <button
+            type="button"
+            className="topbar-toggle"
+            onClick={() => setTransferOpen(true)}
+            title="PCからスマホへ転送・QRコード・JSON書き出し"
+            aria-label="共有・転送"
+          >
+            <Share2 size={15} />
+            <span className="topbar-btn-label">共有・転送</span>
+          </button>
+
+          <button
+            type="button"
+            className={`topbar-toggle ${panelOpen ? "is-open" : ""}`}
+            onClick={() => {
+              if (panelOpen && selectedBoothId) {
+                setSelectedBoothId(null);
+              } else {
+                setPanelOpen((v) => !v);
+              }
+            }}
+          >
+            <ListChecks size={16} />
+            <span className="tabular">
+              <span className="topbar-btn-label">リスト </span>({totalDaySaved})
+            </span>
+          </button>
+        </div>
       </header>
 
       <main className="workspace">

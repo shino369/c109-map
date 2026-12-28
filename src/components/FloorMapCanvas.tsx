@@ -11,6 +11,8 @@ import {
   ExternalLink,
   Maximize2,
   Minus,
+  Paintbrush,
+  Pencil,
   Plus,
   RotateCcw,
   Route as RouteIcon,
@@ -68,8 +70,16 @@ interface Viewport {
   scale: number;
 }
 
-const CARD_W = 94;
-const CARD_H = 114;
+function getFloatingCardMetrics() {
+  const winW = typeof window !== "undefined" ? window.innerWidth : 1280;
+  if (winW < 768) {
+    return { w: 156, h: 196, topSafe: 10, bottomSafe: 72, padMargin: 8 };
+  }
+  if (winW < 1024) {
+    return { w: 144, h: 180, topSafe: 10, bottomSafe: 72, padMargin: 10 };
+  }
+  return { w: 136, h: 168, topSafe: 60, bottomSafe: 52, padMargin: 10 };
+}
 
 export function FloorMapCanvas({
   page,
@@ -115,6 +125,7 @@ export function FloorMapCanvas({
   const rafIdRef = useRef<number | null>(null);
 
   const [isPanning, setIsPanning] = useState(false);
+  const [mobilePaintOpen, setMobilePaintOpen] = useState(false);
   const [hoveredBooth, setHoveredBooth] = useState<MapBooth | null>(null);
   const [lightboxItem, setLightboxItem] = useState<{
     booth: MapBooth;
@@ -186,11 +197,19 @@ export function FloorMapCanvas({
 
     if (items.length === 0) return;
 
+    const {
+      w: cardW,
+      h: cardH,
+      topSafe,
+      bottomSafe,
+      padMargin,
+    } = getFloatingCardMetrics();
     const placed: { x: number; y: number }[] = [];
-    const padMargin = 8;
+    const maxY = Math.max(topSafe, stageH - cardH - bottomSafe);
+    const maxX = Math.max(padMargin, stageW - cardW - padMargin);
     const overlaps = (x: number, y: number) =>
       placed.some(
-        (q) => Math.abs(q.x - x) < CARD_W + 6 && Math.abs(q.y - y) < CARD_H + 6,
+        (q) => Math.abs(q.x - x) < cardW + 8 && Math.abs(q.y - y) < cardH + 8,
       );
 
     for (const item of items) {
@@ -205,10 +224,10 @@ export function FloorMapCanvas({
       const anchorY = vp.y + (item.cy - pvy) * vp.scale;
 
       if (
-        anchorX < -160 ||
-        anchorX > stageW + 160 ||
-        anchorY < -160 ||
-        anchorY > stageH + 160
+        anchorX < -200 ||
+        anchorX > stageW + 200 ||
+        anchorY < -200 ||
+        anchorY > stageH + 200
       ) {
         cardEl.style.display = "none";
         if (bgLine) bgLine.style.display = "none";
@@ -218,23 +237,20 @@ export function FloorMapCanvas({
       }
 
       const candidates: [number, number][] = [
-        [anchorX + 16, anchorY - CARD_H - 14],
-        [anchorX - CARD_W - 16, anchorY - CARD_H - 14],
+        [anchorX + 16, anchorY - cardH - 14],
+        [anchorX - cardW - 16, anchorY - cardH - 14],
         [anchorX + 16, anchorY + 14],
-        [anchorX - CARD_W - 16, anchorY + 14],
-        [anchorX - CARD_W / 2, anchorY - CARD_H - 22],
-        [anchorX + CARD_W + 24, anchorY - CARD_H / 2],
-        [anchorX - CARD_W * 2 - 24, anchorY - CARD_H / 2],
+        [anchorX - cardW - 16, anchorY + 14],
+        [anchorX - cardW / 2, anchorY - cardH - 22],
+        [anchorX + cardW + 24, anchorY - cardH / 2],
+        [anchorX - cardW * 2 - 24, anchorY - cardH / 2],
       ];
 
       let chosenX = candidates[0][0];
       let chosenY = candidates[0][1];
       for (const [cx, cy] of candidates) {
-        const clampedX = Math.max(
-          padMargin,
-          Math.min(stageW - CARD_W - padMargin, cx),
-        );
-        const clampedY = Math.max(58, Math.min(stageH - CARD_H - 48, cy));
+        const clampedX = Math.max(padMargin, Math.min(maxX, cx));
+        const clampedY = Math.max(topSafe, Math.min(maxY, cy));
         if (!overlaps(clampedX, clampedY)) {
           chosenX = clampedX;
           chosenY = clampedY;
@@ -242,18 +258,15 @@ export function FloorMapCanvas({
         }
       }
 
-      const finalX = Math.max(
-        padMargin,
-        Math.min(stageW - CARD_W - padMargin, chosenX),
-      );
-      const finalY = Math.max(58, Math.min(stageH - CARD_H - 48, chosenY));
+      const finalX = Math.max(padMargin, Math.min(maxX, chosenX));
+      const finalY = Math.max(topSafe, Math.min(maxY, chosenY));
       placed.push({ x: finalX, y: finalY });
 
       cardEl.style.display = "";
       cardEl.style.transform = `translate3d(${finalX}px, ${finalY}px, 0)`;
 
-      const cardCx = finalX + CARD_W / 2;
-      const cardCy = finalY + CARD_H / 2;
+      const cardCx = finalX + cardW / 2;
+      const cardCy = finalY + cardH / 2;
       if (bgLine) {
         bgLine.style.display = "";
         bgLine.setAttribute("x1", String(anchorX));
@@ -350,9 +363,10 @@ export function FloorMapCanvas({
     if (!el) return { x: 16, y: 16, scale: 1 };
     const rect = el.getBoundingClientRect();
     stageSizeRef.current = { w: rect.width, h: rect.height };
-    const padX = 24;
-    const padTop = 64;
-    const padBottom = 52;
+    const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
+    const padX = isCompact ? 10 : 24;
+    const padTop = isCompact ? 10 : 64;
+    const padBottom = isCompact ? 68 : 52;
     const availW = Math.max(120, rect.width - padX * 2);
     const availH = Math.max(120, rect.height - padTop - padBottom);
     const scale = Math.min(availW / vw, availH / vh);
@@ -386,9 +400,11 @@ export function FloorMapCanvas({
     if (!el) return;
     const handleResize = () => {
       const rect = el.getBoundingClientRect();
+      const isCompact =
+        typeof window !== "undefined" && window.innerWidth < 1024;
       const prevFit = Math.min(
-        Math.max(120, stageSizeRef.current.w - 48) / vw,
-        Math.max(120, stageSizeRef.current.h - 116) / vh,
+        Math.max(120, stageSizeRef.current.w - (isCompact ? 20 : 48)) / vw,
+        Math.max(120, stageSizeRef.current.h - (isCompact ? 78 : 116)) / vh,
       );
       stageSizeRef.current = { w: rect.width, h: rect.height };
       if (viewportRef.current.scale <= prevFit * 1.06) {
@@ -422,10 +438,11 @@ export function FloorMapCanvas({
     );
     const localX = pageCache.cx[idx] - vx;
     const localY = pageCache.cy[idx] - vy;
+    const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
     viewportRef.current = {
       scale: targetScale,
       x: rect.width / 2 - localX * targetScale,
-      y: rect.height / 2 - localY * targetScale,
+      y: (rect.height - (isCompact ? 56 : 0)) / 2 - localY * targetScale,
     };
     scheduleDraw();
   }, [focusRequest, pageCache, vx, vy, vw, scheduleDraw]);
@@ -538,7 +555,7 @@ export function FloorMapCanvas({
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (
       (e.target as HTMLElement).closest(
-        ".map-float-top, .map-float-bottom, .floating-preview-card, .lightbox-overlay",
+        ".map-float-top, .map-float-bottom, .mobile-bottom-dock, .floating-preview-card, .lightbox-overlay",
       )
     ) {
       return;
@@ -962,7 +979,7 @@ export function FloorMapCanvas({
                       })
                     }
                   >
-                    <Maximize2 size={11} />
+                    <Maximize2 size={15} />
                   </button>
                   <button
                     type="button"
@@ -971,14 +988,20 @@ export function FloorMapCanvas({
                     title="この窓を非表示"
                     onClick={() => onToggleBoothPreview(id)}
                   >
-                    <X size={12} />
+                    <X size={16} />
                   </button>
                 </div>
                 <button
                   type="button"
                   className="floating-preview-img-btn"
-                  onClick={() => onRouteStopClick(item.booth)}
-                  title={item.entry.circleName || item.booth.displayId}
+                  onClick={() =>
+                    setLightboxItem({
+                      booth: item.booth,
+                      entry: item.entry,
+                      imageUrl: item.imageUrl,
+                    })
+                  }
+                  title="タップして画像を拡大表示"
                 >
                   <img
                     src={item.imageUrl}
@@ -987,9 +1010,14 @@ export function FloorMapCanvas({
                     loading="lazy"
                   />
                 </button>
-                <div className="floating-preview-name">
+                <button
+                  type="button"
+                  className="floating-preview-name"
+                  onClick={() => onRouteStopClick(item.booth)}
+                  title={`${item.booth.displayId} を編集`}
+                >
                   {item.entry.circleName || item.booth.hall}
-                </div>
+                </button>
               </div>
             );
           })}
@@ -1053,15 +1081,8 @@ export function FloorMapCanvas({
           }}
         >
           <div className="lightbox-card">
-            <div className="panel-header">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  minWidth: 0,
-                }}
-              >
+            <div className="panel-header lightbox-header">
+              <div className="lightbox-title-wrap">
                 {lightboxItem.entry.color && (
                   <span
                     className="color-dot"
@@ -1070,17 +1091,31 @@ export function FloorMapCanvas({
                     }}
                   />
                 )}
-                <h2 className="panel-title">
-                  <span className="tabular">
-                    {lightboxItem.booth.displayId}
-                    {lightboxItem.entry.spaceSide}
-                  </span>
-                  <span className="panel-subtitle">
+                <div className="lightbox-title-text">
+                  <h2 className="panel-title">
+                    <span className="tabular">
+                      {lightboxItem.booth.displayId}
+                      {lightboxItem.entry.spaceSide}
+                    </span>
+                  </h2>
+                  <span className="panel-subtitle lightbox-subtitle">
                     {lightboxItem.entry.circleName || lightboxItem.booth.hall}
                   </span>
-                </h2>
+                </div>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div className="lightbox-actions">
+                <button
+                  type="button"
+                  className="subtle-btn"
+                  onClick={() => {
+                    const targetBooth = lightboxItem.booth;
+                    setLightboxItem(null);
+                    onRouteStopClick(targetBooth);
+                  }}
+                >
+                  <Pencil size={14} />
+                  編集
+                </button>
                 {lightboxItem.entry.snsUrl &&
                   isSafeHttpUrl(lightboxItem.entry.snsUrl) && (
                     <a
@@ -1100,7 +1135,7 @@ export function FloorMapCanvas({
                   onClick={() => setLightboxItem(null)}
                   aria-label="閉じる"
                 >
-                  <X size={18} />
+                  <X size={20} />
                 </button>
               </div>
             </div>
@@ -1181,6 +1216,221 @@ export function FloorMapCanvas({
             }}
           >
             <Plus size={15} />
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile Bottom Dock & Expandable Tool Trays (< 1024px) */}
+      <div className="mobile-bottom-dock">
+        {mobilePaintOpen && (
+          <div
+            className="mobile-dock-tray"
+            role="radiogroup"
+            aria-label="塗りモード選択"
+          >
+            <div className="mobile-dock-tray-head">
+              <div className="mobile-dock-tray-row">
+                <button
+                  type="button"
+                  className={`paint-btn ${paintBrush === "select" ? "is-active" : ""}`}
+                  onClick={() => {
+                    onPaintBrushChange("select");
+                    setMobilePaintOpen(false);
+                  }}
+                >
+                  編集
+                </button>
+                {PRIORITY_LIST.map((color) => {
+                  const meta = PRIORITY_META[color];
+                  return (
+                    <button
+                      key={color}
+                      type="button"
+                      className={`paint-btn ${paintBrush === color ? "is-active" : ""}`}
+                      onClick={() => onPaintBrushChange(color)}
+                    >
+                      <span
+                        className="color-dot"
+                        style={{ background: meta.fill }}
+                      />
+                      {meta.shortLabel}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={`paint-btn ${paintBrush === "clear" ? "is-active" : ""}`}
+                  onClick={() => onPaintBrushChange("clear")}
+                >
+                  消す
+                </button>
+              </div>
+              <button
+                type="button"
+                className="mobile-tray-close"
+                aria-label="塗りバーを閉じる"
+                onClick={() => setMobilePaintOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {routeEnabled && !mobilePaintOpen && (
+          <div className="mobile-dock-tray" aria-label="最短ルート設定">
+            <div className="mobile-dock-tray-head">
+              <div className="mobile-dock-tray-row">
+                <div className="segmented" role="group" aria-label="ルート対象">
+                  <button
+                    type="button"
+                    className={`segmented-item ${routeFilter === "unbought" ? "is-active" : ""}`}
+                    onClick={() => onRouteFilterChange("unbought")}
+                  >
+                    未購入
+                  </button>
+                  <button
+                    type="button"
+                    className={`segmented-item ${routeFilter === "all_colored" ? "is-active" : ""}`}
+                    onClick={() => onRouteFilterChange("all_colored")}
+                  >
+                    全色
+                  </button>
+                </div>
+                <div className="segmented" role="group" aria-label="巡回順序">
+                  <button
+                    type="button"
+                    className={`segmented-item ${routeOrdering === "shortest" ? "is-active" : ""}`}
+                    onClick={() => onRouteOrderingChange("shortest")}
+                  >
+                    最短
+                  </button>
+                  <button
+                    type="button"
+                    className={`segmented-item ${routeOrdering === "priority" ? "is-active" : ""}`}
+                    onClick={() => onRouteOrderingChange("priority")}
+                  >
+                    優先順
+                  </button>
+                </div>
+                {route && (
+                  <span className="route-summary">
+                    {route.stops.length}件・約{route.metersEstimate}m
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="mobile-tray-close"
+                aria-label="最短ルートを閉じる"
+                onClick={onRouteToggle}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {route ? (
+              <div className="route-stops-strip">
+                {route.stops.map((s) => {
+                  const meta = s.entry.color
+                    ? PRIORITY_META[s.entry.color]
+                    : null;
+                  return (
+                    <button
+                      key={s.booth.id}
+                      type="button"
+                      className="route-stop-chip"
+                      onClick={() => onRouteStopClick(s.booth)}
+                    >
+                      <span
+                        className="color-dot"
+                        style={{ background: meta?.fill ?? "#1d4ed8" }}
+                      />
+                      <span className="tabular">{s.order}.</span>
+                      <span>{s.booth.displayId}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="route-summary">
+                {coloredCountOnPage < 2
+                  ? "2つ以上のブースに色を付けると最短ルートを表示"
+                  : "未購入（赤・黄・青）が2件以上必要です"}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="mobile-dock-bar">
+          <button
+            type="button"
+            className={`dock-btn ${mobilePaintOpen || paintBrush !== "select" ? "is-active" : ""}`}
+            onClick={() => setMobilePaintOpen((v) => !v)}
+            aria-expanded={mobilePaintOpen}
+          >
+            {paintBrush !== "select" && paintBrush !== "clear" ? (
+              <span
+                className="color-dot"
+                style={{ background: PRIORITY_META[paintBrush].fill }}
+              />
+            ) : (
+              <Paintbrush size={16} />
+            )}
+            <span>
+              {paintBrush === "select"
+                ? "塗り"
+                : paintBrush === "clear"
+                  ? "消す"
+                  : PRIORITY_META[paintBrush].shortLabel}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`dock-btn ${visiblePreviewItems.length > 0 ? "is-active" : ""}`}
+            onClick={() => {
+              if (visiblePreviewItems.length > 0) onHideAllPreviews();
+              else onShowAllPreviews();
+            }}
+            aria-label="マップ上の画像プレビュー表示切替"
+          >
+            {visiblePreviewItems.length > 0 ? (
+              <Eye size={16} />
+            ) : (
+              <EyeOff size={16} />
+            )}
+            <span className="tabular">
+              画像
+              {pageImageItems.length > 0
+                ? ` ${visiblePreviewItems.length}/${pageImageItems.length}`
+                : ""}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`dock-btn ${routeEnabled ? "is-active" : ""}`}
+            onClick={() => {
+              setMobilePaintOpen(false);
+              onRouteToggle();
+            }}
+          >
+            <RouteIcon size={16} />
+            <span>ルート</span>
+          </button>
+
+          <button
+            type="button"
+            className="dock-btn"
+            aria-label="全体表示にリセット"
+            onClick={() => {
+              viewportRef.current = computeFitViewport();
+              scheduleDraw();
+            }}
+          >
+            <RotateCcw size={16} />
+            <span>全体</span>
           </button>
         </div>
       </div>
