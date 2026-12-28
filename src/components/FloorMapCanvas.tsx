@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Maximize2,
+  Minimize,
   Minus,
   Paintbrush,
   Plus,
@@ -53,6 +54,8 @@ interface FloorMapCanvasProps {
     entry: BoothEntry;
     imageUrl: string;
   }) => void;
+  isFullscreen: boolean;
+  onExitFullscreen: () => void;
   routeEnabled: boolean;
   onRouteToggle: () => void;
   routeFilter: RouteFilter;
@@ -73,15 +76,35 @@ interface Viewport {
   scale: number;
 }
 
-function getFloatingCardMetrics() {
+const LONG_PRESS_MS = 420;
+
+function getFloatingCardMetrics(isFullscreen: boolean) {
   const winW = typeof window !== "undefined" ? window.innerWidth : 1280;
   if (winW < 768) {
-    return { w: 156, h: 196, topSafe: 10, bottomSafe: 72, padMargin: 8 };
+    return {
+      w: 156,
+      h: 196,
+      topSafe: isFullscreen ? 54 : 10,
+      bottomSafe: isFullscreen ? 12 : 72,
+      padMargin: 8,
+    };
   }
   if (winW < 1024) {
-    return { w: 144, h: 180, topSafe: 10, bottomSafe: 72, padMargin: 10 };
+    return {
+      w: 144,
+      h: 180,
+      topSafe: isFullscreen ? 54 : 10,
+      bottomSafe: isFullscreen ? 12 : 72,
+      padMargin: 10,
+    };
   }
-  return { w: 136, h: 168, topSafe: 60, bottomSafe: 52, padMargin: 10 };
+  return {
+    w: 136,
+    h: 168,
+    topSafe: isFullscreen ? 54 : 60,
+    bottomSafe: isFullscreen ? 50 : 52,
+    padMargin: 10,
+  };
 }
 
 export function FloorMapCanvas({
@@ -96,6 +119,8 @@ export function FloorMapCanvas({
   onRouteStopClick,
   onEditBooth,
   onOpenLightbox,
+  isFullscreen,
+  onExitFullscreen,
   routeEnabled,
   onRouteToggle,
   routeFilter,
@@ -169,6 +194,7 @@ export function FloorMapCanvas({
     day,
     entries,
     selectedBoothId,
+    isFullscreen,
     routeEnabled,
     route,
     visiblePreviewItems,
@@ -179,6 +205,7 @@ export function FloorMapCanvas({
     day,
     entries,
     selectedBoothId,
+    isFullscreen,
     routeEnabled,
     route,
     visiblePreviewItems,
@@ -204,7 +231,7 @@ export function FloorMapCanvas({
       topSafe,
       bottomSafe,
       padMargin,
-    } = getFloatingCardMetrics();
+    } = getFloatingCardMetrics(renderStateRef.current.isFullscreen);
     const placed: { x: number; y: number }[] = [];
     const maxY = Math.max(topSafe, stageH - cardH - bottomSafe);
     const maxX = Math.max(padMargin, stageW - cardW - padMargin);
@@ -364,10 +391,11 @@ export function FloorMapCanvas({
     if (!el) return { x: 16, y: 16, scale: 1 };
     const rect = el.getBoundingClientRect();
     stageSizeRef.current = { w: rect.width, h: rect.height };
+    const fs = renderStateRef.current.isFullscreen;
     const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
-    const padX = isCompact ? 10 : 24;
-    const padTop = isCompact ? 10 : 64;
-    const padBottom = isCompact ? 68 : 52;
+    const padX = fs || isCompact ? 10 : 24;
+    const padTop = fs ? 12 : isCompact ? 10 : 64;
+    const padBottom = fs ? 14 : isCompact ? 68 : 52;
     const availW = Math.max(120, rect.width - padX * 2);
     const availH = Math.max(120, rect.height - padTop - padBottom);
     const scale = Math.min(availW / vw, availH / vh);
@@ -390,6 +418,7 @@ export function FloorMapCanvas({
     day,
     entries,
     selectedBoothId,
+    isFullscreen,
     routeEnabled,
     route,
     visiblePreviewItems,
@@ -401,11 +430,9 @@ export function FloorMapCanvas({
     if (!el) return;
     const handleResize = () => {
       const rect = el.getBoundingClientRect();
-      const isCompact =
-        typeof window !== "undefined" && window.innerWidth < 1024;
       const prevFit = Math.min(
-        Math.max(120, stageSizeRef.current.w - (isCompact ? 20 : 48)) / vw,
-        Math.max(120, stageSizeRef.current.h - (isCompact ? 78 : 116)) / vh,
+        Math.max(120, stageSizeRef.current.w) / vw,
+        Math.max(120, stageSizeRef.current.h) / vh,
       );
       stageSizeRef.current = { w: rect.width, h: rect.height };
       if (viewportRef.current.scale <= prevFit * 1.06) {
@@ -451,20 +478,36 @@ export function FloorMapCanvas({
   const dragRef = useRef<{
     active: boolean;
     pointerId: number;
+    pointerType: string;
+    startTime: number;
     startX: number;
     startY: number;
     origX: number;
     origY: number;
     moved: boolean;
+    longPressed: boolean;
   }>({
     active: false,
     pointerId: -1,
+    pointerType: "mouse",
+    startTime: 0,
     startX: 0,
     startY: 0,
     origX: 0,
     origY: 0,
     moved: false,
+    longPressed: false,
   });
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearLongPress, [clearLongPress, page.id]);
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{
@@ -530,9 +573,12 @@ export function FloorMapCanvas({
           pinchRef.current = null;
         }
       }
-      if (dragRef.current.active && dragRef.current.pointerId === e.pointerId) {
-        dragRef.current.active = false;
-        setIsPanning(false);
+      if (dragRef.current.pointerId === e.pointerId) {
+        clearLongPress();
+        if (dragRef.current.active) {
+          dragRef.current.active = false;
+          setIsPanning(false);
+        }
       }
     };
     window.addEventListener("pointerup", releasePointer);
@@ -541,13 +587,13 @@ export function FloorMapCanvas({
       window.removeEventListener("pointerup", releasePointer);
       window.removeEventListener("pointercancel", releasePointer);
     };
-  }, []);
+  }, [clearLongPress]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (
       (e.target as HTMLElement).closest(
-        ".map-float-top, .map-float-bottom, .mobile-bottom-dock, .mobile-paint-pill, .floating-preview-card, .lightbox-overlay",
+        ".map-float-top, .map-float-bottom, .mobile-bottom-dock, .mobile-paint-pill, .fullscreen-hud, .floating-preview-card, .lightbox-overlay",
       )
     ) {
       return;
@@ -556,6 +602,7 @@ export function FloorMapCanvas({
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointersRef.current.size === 2) {
+      clearLongPress();
       const pts = [...pointersRef.current.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const rect = stageRef.current!.getBoundingClientRect();
@@ -572,16 +619,54 @@ export function FloorMapCanvas({
       return;
     }
 
+    clearLongPress();
     const vp = viewportRef.current;
     dragRef.current = {
       active: true,
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      startTime: performance.now(),
       startX: e.clientX,
       startY: e.clientY,
       origX: vp.x,
       origY: vp.y,
       moved: false,
+      longPressed: false,
     };
+
+    // Long-press on an already-filled booth opens preview instead of the editor form
+    const [wx, wy] = clientToWorld(e.clientX, e.clientY);
+    const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
+    if (hit) {
+      const entry = renderStateRef.current.entries[hit.id];
+      if (entry) {
+        const pointerId = e.pointerId;
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressTimerRef.current = null;
+          if (
+            !dragRef.current.active ||
+            dragRef.current.pointerId !== pointerId ||
+            dragRef.current.moved
+          ) {
+            return;
+          }
+          const latestEntry = renderStateRef.current.entries[hit.id];
+          if (!latestEntry) return;
+          dragRef.current.longPressed = true;
+          dragRef.current.active = false;
+          setIsPanning(false);
+          if (typeof navigator !== "undefined" && navigator.vibrate) {
+            navigator.vibrate(12);
+          }
+          onOpenLightbox({
+            booth: hit,
+            entry: latestEntry,
+            imageUrl:
+              latestEntry.customImage || latestEntry.snsThumbnailUrl || "",
+          });
+        }, LONG_PRESS_MS);
+      }
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -590,6 +675,7 @@ export function FloorMapCanvas({
     }
 
     if (pointersRef.current.size === 2 && pinchRef.current) {
+      clearLongPress();
       const pts = [...pointersRef.current.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const pinch = pinchRef.current;
@@ -610,7 +696,9 @@ export function FloorMapCanvas({
     if (dragRef.current.active && dragRef.current.pointerId === e.pointerId) {
       const dx = e.clientX - dragRef.current.startX;
       const dy = e.clientY - dragRef.current.startY;
-      if (!dragRef.current.moved && Math.hypot(dx, dy) > 4) {
+      const moveThreshold = dragRef.current.pointerType === "touch" ? 8 : 5;
+      if (!dragRef.current.moved && Math.hypot(dx, dy) > moveThreshold) {
+        clearLongPress();
         dragRef.current.moved = true;
         setIsPanning(true);
         if (hoveredBoothIdRef.current !== null) {
@@ -664,15 +752,21 @@ export function FloorMapCanvas({
       pinchRef.current = null;
     }
 
-    if (dragRef.current.active && dragRef.current.pointerId === e.pointerId) {
-      const wasDrag = dragRef.current.moved;
-      dragRef.current.active = false;
-      setIsPanning(false);
+    if (dragRef.current.pointerId === e.pointerId) {
+      clearLongPress();
+      const wasLongPress = dragRef.current.longPressed;
+      dragRef.current.longPressed = false;
+      if (dragRef.current.active) {
+        const wasDrag = dragRef.current.moved;
+        const heldMs = performance.now() - dragRef.current.startTime;
+        dragRef.current.active = false;
+        setIsPanning(false);
 
-      if (!wasDrag) {
-        const [wx, wy] = clientToWorld(e.clientX, e.clientY);
-        const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
-        if (hit) onBoothClick(hit);
+        if (!wasDrag && !wasLongPress && heldMs < LONG_PRESS_MS) {
+          const [wx, wy] = clientToWorld(e.clientX, e.clientY);
+          const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
+          if (hit) onBoothClick(hit);
+        }
       }
     }
   };
@@ -692,7 +786,9 @@ export function FloorMapCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerLeave={(e) => {
+        clearLongPress();
         if (hoveredBoothIdRef.current !== null) {
           hoveredBoothIdRef.current = null;
           setHoveredBooth(null);
@@ -708,6 +804,55 @@ export function FloorMapCanvas({
         }
       }}
     >
+      {/* Minimal Corner HUD in Fullscreen Mode */}
+      {isFullscreen && (
+        <div className="fullscreen-hud" role="toolbar" aria-label="全画面操作">
+          {pageImageItems.length > 0 && (
+            <button
+              type="button"
+              className={`fullscreen-hud-btn ${visiblePreviewItems.length > 0 ? "is-active" : ""}`}
+              onClick={() => {
+                if (visiblePreviewItems.length > 0) onHideAllPreviews();
+                else onShowAllPreviews();
+              }}
+              title="画像プレビュー表示切替"
+              aria-label="画像プレビュー表示切替"
+            >
+              {visiblePreviewItems.length > 0 ? (
+                <Eye size={15} />
+              ) : (
+                <EyeOff size={15} />
+              )}
+              <span className="tabular">
+                {visiblePreviewItems.length}/{pageImageItems.length}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="fullscreen-hud-btn"
+            onClick={() => {
+              viewportRef.current = computeFitViewport();
+              scheduleDraw();
+            }}
+            title="全体表示に戻す"
+            aria-label="全体表示にリセット"
+          >
+            <RotateCcw size={15} />
+            <span>全体</span>
+          </button>
+          <button
+            type="button"
+            className="fullscreen-hud-btn is-exit"
+            onClick={onExitFullscreen}
+            title="全画面モードを終了 (Esc)"
+            aria-label="全画面モードを終了"
+          >
+            <Minimize size={15} />
+            <span>終了</span>
+          </button>
+        </div>
+      )}
       {/* Top Floating Controls */}
       <div className="map-float-top">
         <div className="map-float-group">

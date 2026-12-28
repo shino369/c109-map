@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
   ListChecks,
+  Maximize,
   Pencil,
   Search,
   Share2,
@@ -79,6 +80,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
@@ -89,6 +91,7 @@ export function App() {
 
   const prevPriorityRef = useRef<Record<string, PriorityColor>>({});
   const toastTimerRef = useRef<number | null>(null);
+  const enteredNativeFullscreenRef = useRef(false);
 
   const showToast = useCallback((message: string, undo?: () => void) => {
     if (toastTimerRef.current !== null)
@@ -262,6 +265,54 @@ export function App() {
     setPanelOpen(false);
   }, []);
 
+  const enterFullscreen = useCallback(() => {
+    setIsFullscreen(true);
+    setPanelOpen(false);
+    setMobileSearchOpen(false);
+    setSearchOpen(false);
+    if (
+      typeof document !== "undefined" &&
+      !document.fullscreenElement &&
+      typeof document.documentElement.requestFullscreen === "function"
+    ) {
+      void document.documentElement
+        .requestFullscreen()
+        .then(() => {
+          enteredNativeFullscreenRef.current = true;
+        })
+        .catch(() => {
+          enteredNativeFullscreenRef.current = false;
+        });
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    setIsFullscreen(false);
+    if (
+      typeof document !== "undefined" &&
+      document.fullscreenElement &&
+      typeof document.exitFullscreen === "function"
+    ) {
+      enteredNativeFullscreenRef.current = false;
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        enteredNativeFullscreenRef.current = true;
+        setIsFullscreen(true);
+      } else if (enteredNativeFullscreenRef.current) {
+        enteredNativeFullscreenRef.current = false;
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () =>
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
   // Centralized Escape key handling: closes only the topmost active layer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -277,6 +328,8 @@ export function App() {
         setSearchOpen(false);
       } else if (panelOpen) {
         handleCloseSidePanel();
+      } else if (isFullscreen) {
+        exitFullscreen();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -287,7 +340,9 @@ export function App() {
     transferOpen,
     mobileSearchOpen,
     panelOpen,
+    isFullscreen,
     handleCloseSidePanel,
+    exitFullscreen,
   ]);
 
   const handleSaveEntry = useCallback(
@@ -500,7 +555,7 @@ export function App() {
   const totalAllSaved = useMemo(() => countStoreEntries(store).total, [store]);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isFullscreen ? "is-fullscreen" : ""}`}>
       <header className="topbar">
         <div className="brand">
           <h1 className="brand-title">C109 Map</h1>
@@ -680,7 +735,18 @@ export function App() {
 
           <button
             type="button"
-            className="topbar-toggle"
+            className="topbar-toggle topbar-icon-compact"
+            onClick={enterFullscreen}
+            title="全画面モードでマップを表示"
+            aria-label="全画面モード"
+          >
+            <Maximize size={15} />
+            <span className="topbar-btn-label">全画面</span>
+          </button>
+
+          <button
+            type="button"
+            className="topbar-toggle topbar-icon-compact"
             onClick={() => setTransferOpen(true)}
             title="PCからスマホへ転送・QRコード・JSON書き出し"
             aria-label="共有・転送"
@@ -722,6 +788,8 @@ export function App() {
           onRouteStopClick={focusBoothOnMap}
           onEditBooth={openBoothEditor}
           onOpenLightbox={setLightboxItem}
+          isFullscreen={isFullscreen}
+          onExitFullscreen={exitFullscreen}
           routeEnabled={routeEnabled}
           onRouteToggle={() => setRouteEnabled((v) => !v)}
           routeFilter={routeFilter}
@@ -849,17 +917,65 @@ export function App() {
                 </button>
               </div>
             </div>
-            <div className="lightbox-img-wrap">
-              <img
-                src={lightboxItem.imageUrl}
-                alt={
-                  lightboxItem.entry.circleName || lightboxItem.booth.displayId
-                }
-                className="lightbox-img"
-              />
-            </div>
-            {lightboxItem.entry.memo && (
-              <div className="lightbox-memo">{lightboxItem.entry.memo}</div>
+            {lightboxItem.imageUrl ? (
+              <>
+                <div className="lightbox-img-wrap">
+                  <img
+                    src={lightboxItem.imageUrl}
+                    alt={
+                      lightboxItem.entry.circleName ||
+                      lightboxItem.booth.displayId
+                    }
+                    className="lightbox-img"
+                  />
+                </div>
+                {lightboxItem.entry.memo && (
+                  <div className="lightbox-memo">{lightboxItem.entry.memo}</div>
+                )}
+              </>
+            ) : (
+              <div className="lightbox-text-preview">
+                <div className="lightbox-text-meta">
+                  {lightboxItem.entry.color ? (
+                    <span
+                      className="lightbox-priority-pill"
+                      style={{
+                        backgroundColor:
+                          PRIORITY_META[lightboxItem.entry.color].softBg,
+                        color: PRIORITY_META[lightboxItem.entry.color].softText,
+                        borderColor:
+                          PRIORITY_META[lightboxItem.entry.color].stroke,
+                      }}
+                    >
+                      <span
+                        className="color-dot"
+                        style={{
+                          background:
+                            PRIORITY_META[lightboxItem.entry.color].fill,
+                        }}
+                      />
+                      {PRIORITY_META[lightboxItem.entry.color].label}
+                    </span>
+                  ) : (
+                    <span className="lightbox-priority-pill">色なし</span>
+                  )}
+                  <span className="panel-subtitle">
+                    {lightboxItem.booth.hall}
+                    {lightboxItem.booth.isWall ? " · 壁" : ""}
+                  </span>
+                </div>
+                <div className="lightbox-circle-heading">
+                  {lightboxItem.entry.circleName || "サークル名未入力"}
+                </div>
+                {lightboxItem.entry.memo && (
+                  <div className="lightbox-text-memo">
+                    {lightboxItem.entry.memo}
+                  </div>
+                )}
+                <div className="preview-source-note">
+                  プレビュー画像は未設定です（「編集」から追加できます）
+                </div>
+              </div>
             )}
           </div>
         </div>
