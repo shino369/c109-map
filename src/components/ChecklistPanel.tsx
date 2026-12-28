@@ -4,6 +4,9 @@ import {
   Check,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Share2,
   Trash2,
   Upload,
   X,
@@ -28,12 +31,15 @@ interface ChecklistPanelProps {
   entries: DayEntries;
   boothById: Map<string, MapBooth>;
   selectedBoothId: string | null;
+  isPreviewVisible: (boothId: string) => boolean;
+  onToggleBoothPreview: (boothId: string) => void;
   onSelectBooth: (booth: MapBooth) => void;
   onQuickStatus: (boothId: string, target: "green" | "grey") => void;
   onDelete: (boothId: string) => void;
+  onOpenTransfer: () => void;
   onExportJson: () => void;
   onImportJson: (raw: string) => void;
-  onCloseMobile?: () => void;
+  onClosePanel: () => void;
 }
 
 type ScopeFilter = "all" | "page";
@@ -47,12 +53,15 @@ export function ChecklistPanel({
   entries,
   boothById,
   selectedBoothId,
+  isPreviewVisible,
+  onToggleBoothPreview,
   onSelectBooth,
   onQuickStatus,
   onDelete,
+  onOpenTransfer,
   onExportJson,
   onImportJson,
-  onCloseMobile,
+  onClosePanel,
 }: ChecklistPanelProps) {
   const [scope, setScope] = useState<ScopeFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -132,19 +141,16 @@ export function ChecklistPanel({
             </span>
           </h2>
         </div>
-        {onCloseMobile && (
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onCloseMobile}
-            aria-label="パネルを閉じる"
-          >
-            <X size={17} />
-          </button>
-        )}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onClosePanel}
+          aria-label="パネルを閉じる"
+        >
+          <X size={17} />
+        </button>
       </div>
 
-      {/* Priority summary counts */}
       <div className="checklist-stats" aria-label="優先度別件数">
         {PRIORITY_LIST.map((color) => (
           <span
@@ -161,7 +167,6 @@ export function ChecklistPanel({
         ))}
       </div>
 
-      {/* Scope, Status, and Sort filters */}
       <div className="checklist-filters">
         <div className="segmented" style={{ width: "100%" }}>
           <button
@@ -211,7 +216,6 @@ export function ChecklistPanel({
         </div>
       </div>
 
-      {/* Saved Booth Rows */}
       {filtered.length === 0 ? (
         <div className="checklist-empty">
           {allEntries.length === 0 ? (
@@ -231,6 +235,7 @@ export function ChecklistPanel({
             const safeUrl =
               entry.snsUrl && isSafeHttpUrl(entry.snsUrl) ? entry.snsUrl : "";
             const isSelected = selectedBoothId === booth.id;
+            const shown = isPreviewVisible(booth.id);
 
             return (
               <li
@@ -290,6 +295,21 @@ export function ChecklistPanel({
                   className="checklist-actions"
                   onClick={(e) => e.stopPropagation()}
                 >
+                  {thumb && (
+                    <button
+                      type="button"
+                      className={`quick-status-btn ${shown ? "is-accent" : ""}`}
+                      title={
+                        shown
+                          ? "マップ上の画像窓を非表示"
+                          : "マップ上に画像窓を表示"
+                      }
+                      aria-label={`${booth.displayId} のマップ画像窓を切替`}
+                      onClick={() => onToggleBoothPreview(booth.id)}
+                    >
+                      {shown ? <Eye size={14} /> : <EyeOff size={14} />}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`quick-status-btn ${entry.color === "green" ? "is-green" : ""}`}
@@ -324,31 +344,40 @@ export function ChecklistPanel({
         </ul>
       )}
 
-      {/* Backup Export / Import Footer */}
       <div className="panel-footer">
         <button
           type="button"
           className="footer-link-btn"
-          onClick={onExportJson}
+          onClick={onOpenTransfer}
         >
-          <Download size={14} />
-          JSON書出
+          <Share2 size={14} />
+          スマホ転送
         </button>
-        <input
-          ref={importRef}
-          type="file"
-          accept="application/json,.json"
-          style={{ display: "none" }}
-          onChange={handleImportFile}
-        />
-        <button
-          type="button"
-          className="footer-link-btn"
-          onClick={() => importRef.current?.click()}
-        >
-          <Upload size={14} />
-          JSON読込
-        </button>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            type="button"
+            className="footer-link-btn"
+            onClick={onExportJson}
+          >
+            <Download size={14} />
+            書出
+          </button>
+          <input
+            ref={importRef}
+            type="file"
+            accept="application/json,.json"
+            style={{ display: "none" }}
+            onChange={handleImportFile}
+          />
+          <button
+            type="button"
+            className="footer-link-btn"
+            onClick={() => importRef.current?.click()}
+          >
+            <Upload size={14} />
+            読込
+          </button>
+        </div>
       </div>
     </aside>
   );

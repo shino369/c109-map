@@ -5,10 +5,22 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Minus, Plus, RotateCcw, Route as RouteIcon } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  ExternalLink,
+  Maximize2,
+  Minus,
+  Plus,
+  RotateCcw,
+  Route as RouteIcon,
+  X,
+} from "lucide-react";
+import { isSafeHttpUrl } from "../lib/snsThumbnail";
 import {
   PRIORITY_LIST,
   PRIORITY_META,
+  type BoothEntry,
   type BoothStatus,
   type CalculatedRoute,
   type DayEntries,
@@ -39,6 +51,10 @@ interface FloorMapCanvasProps {
   onRouteOrderingChange: (o: RouteOrdering) => void;
   route: CalculatedRoute | null;
   coloredCountOnPage: number;
+  isPreviewVisible: (boothId: string) => boolean;
+  onToggleBoothPreview: (boothId: string) => void;
+  onShowAllPreviews: () => void;
+  onHideAllPreviews: () => void;
 }
 
 interface Viewport {
@@ -82,7 +98,6 @@ const StaticArchitectureLayer = React.memo(function StaticArchitectureLayer({
     <g className="arch-layer">
       <rect x={vx} y={vy} width={vw} height={vh} fill="#ffffff" />
 
-      {/* Structural walls & pillars */}
       <g>
         {page.walls.map((w, idx) => (
           <path
@@ -94,7 +109,6 @@ const StaticArchitectureLayer = React.memo(function StaticArchitectureLayer({
         ))}
       </g>
 
-      {/* Hall labels */}
       {page.hallLabels.map((hl, i) => (
         <g key={`hl-${i}`}>
           <text x={hl.x} y={hl.y} fontSize={26} className="hall-label">
@@ -106,7 +120,6 @@ const StaticArchitectureLayer = React.memo(function StaticArchitectureLayer({
         </g>
       ))}
 
-      {/* Block labels */}
       {page.blockLabels.map((bl, i) => (
         <text
           key={`bl-${i}`}
@@ -119,7 +132,6 @@ const StaticArchitectureLayer = React.memo(function StaticArchitectureLayer({
         </text>
       ))}
 
-      {/* Facilities */}
       {page.facilities.map((fc, i) => (
         <text
           key={`fc-${i}`}
@@ -133,7 +145,6 @@ const StaticArchitectureLayer = React.memo(function StaticArchitectureLayer({
         </text>
       ))}
 
-      {/* Day notices */}
       {page.notices.map((n, i) => {
         const active = n.absentDay === day;
         return (
@@ -164,107 +175,150 @@ const BoothsLayer = React.memo(function BoothsLayer({
   entries: DayEntries;
   selectedBoothId: string | null;
 }) {
+  // Layer 1: plain unsaved booths; Layer 2: colored/saved booths on top; Layer 3: selection border on very top
+  const { plainBooths, highlightedBooths, selectedBooth } = useMemo(() => {
+    const plain: MapBooth[] = [];
+    const highlighted: MapBooth[] = [];
+    let selected: MapBooth | null = null;
+
+    for (const b of page.booths) {
+      if (b.id === selectedBoothId) selected = b;
+      const entry = entries[b.id];
+      const hasHighlight = Boolean(
+        entry &&
+        (entry.color ||
+          entry.circleName ||
+          entry.snsUrl ||
+          entry.customImage ||
+          entry.memo),
+      );
+      if (hasHighlight || b.id === selectedBoothId) {
+        highlighted.push(b);
+      } else {
+        plain.push(b);
+      }
+    }
+    return {
+      plainBooths: plain,
+      highlightedBooths: highlighted,
+      selectedBooth: selected,
+    };
+  }, [page.booths, entries, selectedBoothId]);
+
+  const renderBooth = (b: MapBooth) => {
+    const entry = entries[b.id];
+    const color: BoothStatus = entry?.color ?? null;
+    const isAbsent = b.absentDays.includes(day);
+    const isSelected = b.id === selectedBoothId;
+    const hasInfo = Boolean(
+      entry &&
+      (entry.circleName || entry.snsUrl || entry.customImage || entry.memo),
+    );
+
+    let fill = b.shaded ? "#e2e8f0" : "#ffffff";
+    let stroke = b.isWall ? "#64748b" : "#94a3b8";
+    let textFill = "#334155";
+    let strokeWidth = b.isWall ? 0.65 : 0.45;
+
+    if (color) {
+      const meta = PRIORITY_META[color];
+      fill = meta.fill;
+      stroke = meta.stroke;
+      textFill = meta.textOnFill;
+      strokeWidth = 0.85;
+    } else if (hasInfo) {
+      fill = "#e0e7ff";
+      stroke = "#4f46e5";
+      textFill = "#1e1b4b";
+      strokeWidth = 0.75;
+    }
+
+    if (isSelected) {
+      stroke = "#0f172a";
+      strokeWidth = 1.1;
+    }
+
+    const [cx, cy] = boothCenter(b);
+    const fsize = boothFontSize(b);
+
+    return (
+      <g
+        key={b.id}
+        data-booth-id={b.id}
+        opacity={isAbsent && !entry ? 0.35 : 1}
+      >
+        {b.poly ? (
+          <polygon
+            points={boothPolygonPoints(b)}
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            className="booth-shape"
+          />
+        ) : (
+          <rect
+            x={b.x}
+            y={b.y}
+            width={b.w}
+            height={b.h}
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            className="booth-shape"
+          />
+        )}
+
+        <text
+          x={cx}
+          y={cy + 0.2}
+          fontSize={fsize}
+          fill={textFill}
+          className="booth-num"
+        >
+          {b.number}
+        </text>
+
+        {hasInfo && !b.poly && (
+          <circle
+            cx={b.x + b.w - 1.7}
+            cy={b.y + 1.7}
+            r={1.15}
+            fill={color ? "#ffffff" : "#4f46e5"}
+            pointerEvents="none"
+          />
+        )}
+      </g>
+    );
+  };
+
   return (
     <g className="booths-layer">
-      {page.booths.map((b) => {
-        const entry = entries[b.id];
-        const color: BoothStatus = entry?.color ?? null;
-        const isAbsent = b.absentDays.includes(day);
-        const isSelected = b.id === selectedBoothId;
-        const hasInfo = Boolean(
-          entry &&
-          (entry.circleName || entry.snsUrl || entry.customImage || entry.memo),
-        );
-
-        let fill = b.shaded ? "#e2e8f0" : "#ffffff";
-        let stroke = b.isWall ? "#64748b" : "#94a3b8";
-        let textFill = b.shaded ? "#334155" : "#334155";
-        let strokeWidth = b.isWall ? 0.65 : 0.45;
-
-        if (color) {
-          const meta = PRIORITY_META[color];
-          fill = meta.fill;
-          stroke = meta.stroke;
-          textFill = meta.textOnFill;
-          strokeWidth = 0.85;
-        } else if (hasInfo) {
-          fill = "#e0e7ff";
-          stroke = "#4f46e5";
-          textFill = "#1e1b4b";
-          strokeWidth = 0.75;
-        }
-
-        if (isSelected) {
-          stroke = "#0f172a";
-          strokeWidth = 1.6;
-        }
-
-        const [cx, cy] = boothCenter(b);
-        const fsize = boothFontSize(b);
-
-        return (
-          <g
-            key={b.id}
-            data-booth-id={b.id}
-            opacity={isAbsent && !entry ? 0.35 : 1}
-          >
-            {b.poly ? (
-              <polygon
-                points={boothPolygonPoints(b)}
-                fill={fill}
-                stroke={stroke}
-                strokeWidth={strokeWidth}
-                className="booth-shape"
-              />
-            ) : (
-              <rect
-                x={b.x}
-                y={b.y}
-                width={b.w}
-                height={b.h}
-                fill={fill}
-                stroke={stroke}
-                strokeWidth={strokeWidth}
-                className="booth-shape"
-              />
-            )}
-
-            <text
-              x={cx}
-              y={cy + 0.2}
-              fontSize={fsize}
-              fill={textFill}
-              className="booth-num"
-            >
-              {b.number}
-            </text>
-
-            {hasInfo && !b.poly && (
-              <circle
-                cx={b.x + b.w - 1.7}
-                cy={b.y + 1.7}
-                r={1.15}
-                fill={color ? "#ffffff" : "#4f46e5"}
-                pointerEvents="none"
-              />
-            )}
-
-            {isSelected && !b.poly && (
-              <rect
-                x={b.x - 1.6}
-                y={b.y - 1.6}
-                width={b.w + 3.2}
-                height={b.h + 3.2}
-                rx={1.5}
-                fill="none"
-                stroke="#1d4ed8"
-                strokeWidth={1.6}
-                pointerEvents="none"
-              />
-            )}
-          </g>
-        );
-      })}
+      <g className="booths-plain">{plainBooths.map(renderBooth)}</g>
+      <g className="booths-highlighted">{highlightedBooths.map(renderBooth)}</g>
+      {selectedBooth && (
+        <g className="selection-layer" pointerEvents="none">
+          {selectedBooth.poly ? (
+            <polygon
+              points={boothPolygonPoints(selectedBooth)}
+              fill="none"
+              stroke="#1d4ed8"
+              strokeWidth={2.2}
+              strokeLinejoin="round"
+            />
+          ) : (
+            <rect
+              x={selectedBooth.x - 1.4}
+              y={selectedBooth.y - 1.4}
+              width={selectedBooth.w + 2.8}
+              height={selectedBooth.h + 2.8}
+              rx={1.5}
+              fill="none"
+              stroke="#1d4ed8"
+              strokeWidth={1.7}
+            />
+          )}
+        </g>
+      )}
     </g>
   );
 });
@@ -289,7 +343,6 @@ const RouteOverlayLayer = React.memo(function RouteOverlayLayer({
 
   return (
     <g className="route-layer" pointerEvents="none">
-      {/* Crisp white casing underneath */}
       {pathStrings.map((d, i) => (
         <path
           key={`bg-${i}`}
@@ -302,7 +355,6 @@ const RouteOverlayLayer = React.memo(function RouteOverlayLayer({
         />
       ))}
 
-      {/* Main cobalt aisle path */}
       {pathStrings.map((d, i) => (
         <path
           key={`fg-${i}`}
@@ -315,7 +367,6 @@ const RouteOverlayLayer = React.memo(function RouteOverlayLayer({
         />
       ))}
 
-      {/* Animated direction flow highlight */}
       {pathStrings.map((d, i) => (
         <path
           key={`flow-${i}`}
@@ -329,7 +380,6 @@ const RouteOverlayLayer = React.memo(function RouteOverlayLayer({
         />
       ))}
 
-      {/* Numbered stop badges */}
       {route.stops.map((stop) => {
         const meta = stop.entry.color ? PRIORITY_META[stop.entry.color] : null;
         const fill = meta?.fill ?? "#1d4ed8";
@@ -364,6 +414,9 @@ const RouteOverlayLayer = React.memo(function RouteOverlayLayer({
   );
 });
 
+const CARD_W = 94;
+const CARD_H = 114;
+
 export function FloorMapCanvas({
   page,
   day,
@@ -382,6 +435,10 @@ export function FloorMapCanvas({
   onRouteOrderingChange,
   route,
   coloredCountOnPage,
+  isPreviewVisible,
+  onToggleBoothPreview,
+  onShowAllPreviews,
+  onHideAllPreviews,
 }: FloorMapCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [vx, vy, vw, vh] = page.viewBox;
@@ -391,11 +448,20 @@ export function FloorMapCanvas({
     y: 16,
     scale: 1,
   });
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({
+    w: 1000,
+    h: 700,
+  });
   const [isPanning, setIsPanning] = useState(false);
   const [hovered, setHovered] = useState<{
     booth: MapBooth;
     clientX: number;
     clientY: number;
+  } | null>(null);
+  const [lightboxItem, setLightboxItem] = useState<{
+    booth: MapBooth;
+    entry: BoothEntry;
+    imageUrl: string;
   } | null>(null);
 
   const boothById = useMemo(() => {
@@ -408,6 +474,7 @@ export function FloorMapCanvas({
     const el = stageRef.current;
     if (!el) return { x: 16, y: 16, scale: 1 };
     const rect = el.getBoundingClientRect();
+    setStageSize({ w: rect.width, h: rect.height });
     const padX = 24;
     const padTop = 64;
     const padBottom = 52;
@@ -419,14 +486,17 @@ export function FloorMapCanvas({
     return { x, y, scale };
   }, [vw, vh]);
 
-  // Refit whenever the active hall page changes
   useEffect(() => {
     setViewport(computeFitViewport());
   }, [page.id, computeFitViewport]);
 
-  // Re-fit on window resize if at default-ish zoom
   useEffect(() => {
     const onResize = () => {
+      const el = stageRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        setStageSize({ w: rect.width, h: rect.height });
+      }
       setViewport((prev) => {
         const fit = computeFitViewport();
         return prev.scale <= fit.scale * 1.05 ? fit : prev;
@@ -438,7 +508,6 @@ export function FloorMapCanvas({
 
   const lastHandledFocusNonceRef = useRef<number>(-1);
 
-  // Smoothly focus requested booth (from search, checklist, or route chip click)
   useEffect(() => {
     if (!focusRequest) return;
     if (focusRequest.nonce === lastHandledFocusNonceRef.current) return;
@@ -462,7 +531,16 @@ export function FloorMapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest?.nonce, focusRequest?.boothId, boothById, vx, vy, vw]);
 
-  // Pointer drag & pinch zoom state
+  // Close lightbox on Escape
+  useEffect(() => {
+    if (!lightboxItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxItem(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxItem]);
+
   const dragRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -511,7 +589,6 @@ export function FloorMapCanvas({
     [],
   );
 
-  // Native non-passive wheel listener so zooming never scrolls parent page
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -524,7 +601,6 @@ export function FloorMapCanvas({
     return () => el.removeEventListener("wheel", onWheel);
   }, [zoomAt]);
 
-  // Global pointer cleanup prevents stale touch pointerIds from wedging pinch-zoom on mobile
   useEffect(() => {
     const releasePointer = (e: PointerEvent) => {
       if (pointersRef.current.has(e.pointerId)) {
@@ -548,9 +624,13 @@ export function FloorMapCanvas({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    // Ignore pointer down on floating controls
-    if ((e.target as HTMLElement).closest(".map-float-top, .map-float-bottom"))
+    if (
+      (e.target as HTMLElement).closest(
+        ".map-float-top, .map-float-bottom, .floating-preview-card, .lightbox-overlay",
+      )
+    ) {
       return;
+    }
 
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -586,7 +666,6 @@ export function FloorMapCanvas({
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // Two-finger pinch zoom
     if (pointersRef.current.size === 2 && pinchRef.current) {
       const pts = [...pointersRef.current.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -622,7 +701,6 @@ export function FloorMapCanvas({
       return;
     }
 
-    // Hover tooltip lookup via event delegation
     if (e.pointerType === "mouse") {
       const target = (e.target as Element | null)?.closest?.("[data-booth-id]");
       const id = target?.getAttribute("data-booth-id");
@@ -661,6 +739,103 @@ export function FloorMapCanvas({
     }
   };
 
+  // Floating image previews on this hall sheet
+  const pageImageItems = useMemo(() => {
+    const items: {
+      booth: MapBooth;
+      entry: BoothEntry;
+      imageUrl: string;
+      center: [number, number];
+    }[] = [];
+    for (const entry of Object.values(entries)) {
+      const imageUrl = entry.customImage || entry.snsThumbnailUrl;
+      if (!imageUrl) continue;
+      const booth = boothById.get(entry.boothId);
+      if (!booth) continue;
+      items.push({ booth, entry, imageUrl, center: boothCenter(booth) });
+    }
+    return items;
+  }, [entries, boothById]);
+
+  const visibleFloatingCards = useMemo(() => {
+    const placed: {
+      booth: MapBooth;
+      entry: BoothEntry;
+      imageUrl: string;
+      anchorX: number;
+      anchorY: number;
+      cardX: number;
+      cardY: number;
+    }[] = [];
+
+    const padMargin = 8;
+    const overlaps = (x: number, y: number) =>
+      placed.some(
+        (p) =>
+          Math.abs(p.cardX - x) < CARD_W + 6 &&
+          Math.abs(p.cardY - y) < CARD_H + 6,
+      );
+
+    for (const item of pageImageItems) {
+      if (!isPreviewVisible(item.booth.id)) continue;
+      const anchorX = viewport.x + (item.center[0] - vx) * viewport.scale;
+      const anchorY = viewport.y + (item.center[1] - vy) * viewport.scale;
+
+      // Skip cards completely far off-screen for smooth panning performance
+      if (
+        anchorX < -160 ||
+        anchorX > stageSize.w + 160 ||
+        anchorY < -160 ||
+        anchorY > stageSize.h + 160
+      ) {
+        continue;
+      }
+
+      // Candidate offsets around the booth (above-right, above-left, below-right, below-left, further out)
+      const candidates: [number, number][] = [
+        [anchorX + 16, anchorY - CARD_H - 14],
+        [anchorX - CARD_W - 16, anchorY - CARD_H - 14],
+        [anchorX + 16, anchorY + 14],
+        [anchorX - CARD_W - 16, anchorY + 14],
+        [anchorX - CARD_W / 2, anchorY - CARD_H - 22],
+        [anchorX + CARD_W + 24, anchorY - CARD_H / 2],
+        [anchorX - CARD_W * 2 - 24, anchorY - CARD_H / 2],
+      ];
+
+      let chosenX = candidates[0][0];
+      let chosenY = candidates[0][1];
+      for (const [cx, cy] of candidates) {
+        const clampedX = Math.max(
+          padMargin,
+          Math.min(stageSize.w - CARD_W - padMargin, cx),
+        );
+        const clampedY = Math.max(58, Math.min(stageSize.h - CARD_H - 48, cy));
+        if (!overlaps(clampedX, clampedY)) {
+          chosenX = clampedX;
+          chosenY = clampedY;
+          break;
+        }
+      }
+
+      placed.push({
+        booth: item.booth,
+        entry: item.entry,
+        imageUrl: item.imageUrl,
+        anchorX,
+        anchorY,
+        cardX: Math.max(
+          padMargin,
+          Math.min(stageSize.w - CARD_W - padMargin, chosenX),
+        ),
+        cardY: Math.max(58, Math.min(stageSize.h - CARD_H - 48, chosenY)),
+      });
+    }
+    return placed;
+  }, [pageImageItems, isPreviewVisible, viewport, vx, vy, stageSize]);
+
+  const visibleCount = pageImageItems.filter((it) =>
+    isPreviewVisible(it.booth.id),
+  ).length;
   const hoveredEntry = hovered ? entries[hovered.booth.id] : undefined;
   const hoveredThumb =
     hoveredEntry?.customImage || hoveredEntry?.snsThumbnailUrl || "";
@@ -701,7 +876,7 @@ export function FloorMapCanvas({
         }
       }}
     >
-      {/* Top Floating Controls: Quick Paint Brush & Walkable Shortest Route */}
+      {/* Top Floating Controls */}
       <div className="map-float-top">
         <div className="map-float-group">
           <div
@@ -747,6 +922,38 @@ export function FloorMapCanvas({
         </div>
 
         <div className="map-float-group">
+          {/* Floating Image Previews Show All / Hide All Control */}
+          <div
+            className="tool-bar"
+            role="group"
+            aria-label="画像プレビュー窓表示"
+          >
+            <button
+              type="button"
+              className={`paint-btn ${visibleCount > 0 && visibleCount === pageImageItems.length ? "is-active" : ""}`}
+              onClick={onShowAllPreviews}
+              title="このホールの画像プレビューをすべて表示"
+            >
+              <Eye size={14} />
+              <span>画像 全表示</span>
+              {pageImageItems.length > 0 && (
+                <span className="tabular">
+                  ({visibleCount}/{pageImageItems.length})
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`paint-btn ${visibleCount === 0 && pageImageItems.length > 0 ? "is-active" : ""}`}
+              onClick={onHideAllPreviews}
+              title="画像プレビューをすべて非表示"
+            >
+              <EyeOff size={14} />
+              <span>全非表示</span>
+            </button>
+          </div>
+
+          {/* Walkable Shortest Route Control */}
           <div className="route-bar">
             <div className="route-bar-row">
               <button
@@ -843,21 +1050,27 @@ export function FloorMapCanvas({
         </div>
       </div>
 
-      {/* GPU-transformed Interactive SVG Floor Map */}
-      <div
-        className="map-transform-layer"
-        style={{
-          transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.scale})`,
-        }}
+      {/* True-vector SVG Floor Map (crisp at every zoom level up to 800%) */}
+      <svg
+        className="map-sheet-canvas"
+        width="100%"
+        height="100%"
+        role="img"
+        aria-label={`C109 ${page.name} フロアマップ`}
       >
-        <svg
-          className="map-sheet"
-          width={vw}
-          height={vh}
-          viewBox={`${vx} ${vy} ${vw} ${vh}`}
-          role="img"
-          aria-label={`C109 ${page.name} フロアマップ`}
+        <g
+          transform={`translate(${viewport.x - vx * viewport.scale}, ${viewport.y - vy * viewport.scale}) scale(${viewport.scale})`}
         >
+          <rect
+            x={vx}
+            y={vy}
+            width={vw}
+            height={vh}
+            rx={4}
+            fill="#ffffff"
+            stroke="#cbd5e1"
+            strokeWidth={0.8}
+          />
           <StaticArchitectureLayer page={page} day={day} />
           <BoothsLayer
             page={page}
@@ -866,11 +1079,130 @@ export function FloorMapCanvas({
             selectedBoothId={selectedBoothId}
           />
           {routeEnabled && route && <RouteOverlayLayer route={route} />}
-        </svg>
-      </div>
+        </g>
+      </svg>
 
-      {/* Hover Preview Popover */}
-      {hovered && (
+      {/* Screen-Space Floating Image Preview Cards & Leader Lines */}
+      {visibleFloatingCards.length > 0 && (
+        <div
+          className="floating-previews-layer"
+          aria-label="ブース画像プレビュー一覧"
+        >
+          <svg
+            className="floating-leaders-svg"
+            width={stageSize.w}
+            height={stageSize.h}
+          >
+            {visibleFloatingCards.map((c) => {
+              const borderCol = c.entry.color
+                ? PRIORITY_META[c.entry.color].fill
+                : "#4f46e5";
+              const cardCx = c.cardX + CARD_W / 2;
+              const cardCy = c.cardY + CARD_H / 2;
+              return (
+                <g key={`lead-${c.booth.id}`}>
+                  <line
+                    x1={c.anchorX}
+                    y1={c.anchorY}
+                    x2={cardCx}
+                    y2={cardCy}
+                    stroke="#ffffff"
+                    strokeWidth={3.2}
+                  />
+                  <line
+                    x1={c.anchorX}
+                    y1={c.anchorY}
+                    x2={cardCx}
+                    y2={cardCy}
+                    stroke={borderCol}
+                    strokeWidth={1.6}
+                  />
+                  <circle
+                    cx={c.anchorX}
+                    cy={c.anchorY}
+                    r={3.5}
+                    fill={borderCol}
+                    stroke="#ffffff"
+                    strokeWidth={1.2}
+                  />
+                </g>
+              );
+            })}
+          </svg>
+
+          {visibleFloatingCards.map((c) => {
+            const borderCol = c.entry.color
+              ? PRIORITY_META[c.entry.color].fill
+              : "#4f46e5";
+            return (
+              <div
+                key={`card-${c.booth.id}`}
+                className={`floating-preview-card ${selectedBoothId === c.booth.id ? "is-selected" : ""}`}
+                style={{
+                  left: c.cardX,
+                  top: c.cardY,
+                  borderTopColor: borderCol,
+                }}
+              >
+                <div className="floating-preview-head">
+                  <button
+                    type="button"
+                    className="floating-preview-code"
+                    onClick={() => onRouteStopClick(c.booth)}
+                    title={`${c.booth.displayId} を編集`}
+                  >
+                    {c.booth.displayId}
+                    {c.entry.spaceSide}
+                  </button>
+                  <button
+                    type="button"
+                    className="floating-preview-icon"
+                    aria-label={`${c.booth.displayId} の画像を拡大`}
+                    title="画像を拡大表示"
+                    onClick={() =>
+                      setLightboxItem({
+                        booth: c.booth,
+                        entry: c.entry,
+                        imageUrl: c.imageUrl,
+                      })
+                    }
+                  >
+                    <Maximize2 size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="floating-preview-icon"
+                    aria-label={`${c.booth.displayId} のプレビュー窓を隠す`}
+                    title="この窓を非表示"
+                    onClick={() => onToggleBoothPreview(c.booth.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="floating-preview-img-btn"
+                  onClick={() => onRouteStopClick(c.booth)}
+                  title={c.entry.circleName || c.booth.displayId}
+                >
+                  <img
+                    src={c.imageUrl}
+                    alt={c.entry.circleName || c.booth.displayId}
+                    className="floating-preview-img"
+                    loading="lazy"
+                  />
+                </button>
+                <div className="floating-preview-name">
+                  {c.entry.circleName || c.booth.hall}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Hover Preview Popover (hidden when booth already shows a floating card) */}
+      {hovered && !(hoveredThumb && isPreviewVisible(hovered.booth.id)) && (
         <div
           className="map-tooltip"
           style={{ left: tooltipLeft, top: tooltipTop }}
@@ -907,6 +1239,85 @@ export function FloorMapCanvas({
                   ? PRIORITY_META[hoveredEntry.color].label
                   : "クリックして登録")}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-size Image Lightbox */}
+      {lightboxItem && (
+        <div
+          className="lightbox-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="お品書き画像拡大表示"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLightboxItem(null);
+          }}
+        >
+          <div className="lightbox-card">
+            <div className="panel-header">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  minWidth: 0,
+                }}
+              >
+                {lightboxItem.entry.color && (
+                  <span
+                    className="color-dot"
+                    style={{
+                      background: PRIORITY_META[lightboxItem.entry.color].fill,
+                    }}
+                  />
+                )}
+                <h2 className="panel-title">
+                  <span className="tabular">
+                    {lightboxItem.booth.displayId}
+                    {lightboxItem.entry.spaceSide}
+                  </span>
+                  <span className="panel-subtitle">
+                    {lightboxItem.entry.circleName || lightboxItem.booth.hall}
+                  </span>
+                </h2>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {lightboxItem.entry.snsUrl &&
+                  isSafeHttpUrl(lightboxItem.entry.snsUrl) && (
+                    <a
+                      href={lightboxItem.entry.snsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="subtle-btn"
+                      style={{ textDecoration: "none" }}
+                    >
+                      <ExternalLink size={14} />
+                      SNS
+                    </a>
+                  )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setLightboxItem(null)}
+                  aria-label="閉じる"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="lightbox-img-wrap">
+              <img
+                src={lightboxItem.imageUrl}
+                alt={
+                  lightboxItem.entry.circleName || lightboxItem.booth.displayId
+                }
+                className="lightbox-img"
+              />
+            </div>
+            {lightboxItem.entry.memo && (
+              <div className="lightbox-memo">{lightboxItem.entry.memo}</div>
+            )}
           </div>
         </div>
       )}

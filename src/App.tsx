@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ListChecks, Search, X } from "lucide-react";
+import { ListChecks, Search, Share2, X } from "lucide-react";
 import mapDataRaw from "./data/c109-map.json";
 import { BoothEditor } from "./components/BoothEditor";
 import { ChecklistPanel } from "./components/ChecklistPanel";
 import { FloorMapCanvas, type PaintBrush } from "./components/FloorMapCanvas";
+import { IncomingShareModal, TransferModal } from "./components/TransferModal";
 import { searchBooths } from "./lib/boothSearch";
 import { calculateWalkableRoute } from "./lib/routePlanner";
+import {
+  countStoreEntries,
+  decodeSharePayload,
+  extractShareParamFromHash,
+  mergeStores,
+} from "./lib/shareSync";
 import {
   exportStoreJson,
   importStoreJson,
@@ -47,6 +54,15 @@ export function App() {
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("unbought");
   const [routeOrdering, setRouteOrdering] = useState<RouteOrdering>("shortest");
 
+  // Floating map image preview visibility state (global show/hide all + per-booth overrides)
+  const [showAllPreviews, setShowAllPreviews] = useState(true);
+  const [previewOverrideIds, setPreviewOverrideIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [incomingShare, setIncomingShare] = useState<SavedStore | null>(null);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(() =>
@@ -73,6 +89,60 @@ export function App() {
       showToast(res.error);
     }
   }, [store, showToast]);
+
+  // Detect incoming PC->phone shared payload in URL hash (#data=...)
+  useEffect(() => {
+    const param = extractShareParamFromHash(window.location.hash);
+    if (!param) return;
+    let active = true;
+    void decodeSharePayload(param, VALID_BOOTH_IDS)
+      .then((decoded) => {
+        if (!active) return;
+        const { total } = countStoreEntries(decoded);
+        if (total > 0) {
+          setIncomingShare(decoded);
+        }
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}`,
+        );
+      })
+      .catch(() => {
+        if (!active) return;
+        showToast("共有URLのデータを読み込めませんでした");
+      });
+    return () => {
+      active = false;
+    };
+  }, [showToast]);
+
+  const isPreviewVisible = useCallback(
+    (boothId: string) =>
+      showAllPreviews
+        ? !previewOverrideIds.has(boothId)
+        : previewOverrideIds.has(boothId),
+    [showAllPreviews, previewOverrideIds],
+  );
+
+  const handleToggleBoothPreview = useCallback((boothId: string) => {
+    setPreviewOverrideIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(boothId)) next.delete(boothId);
+      else next.add(boothId);
+      return next;
+    });
+  }, []);
+
+  const handleShowAllPreviews = useCallback(() => {
+    setShowAllPreviews(true);
+    setPreviewOverrideIds(new Set());
+  }, []);
+
+  const handleHideAllPreviews = useCallback(() => {
+    setShowAllPreviews(false);
+    setPreviewOverrideIds(new Set());
+  }, []);
 
   const activePage = useMemo(
     () =>
@@ -132,6 +202,11 @@ export function App() {
       nonce: (prev?.nonce ?? 0) + 1,
     }));
     setSearchOpen(false);
+  }, []);
+
+  const handleCloseSidePanel = useCallback(() => {
+    setSelectedBoothId(null);
+    setPanelOpen(false);
   }, []);
 
   const handleSaveEntry = useCallback(
@@ -274,6 +349,39 @@ export function App() {
     [dayEntries, day],
   );
 
+  const handleApplyImportedStore = useCallback(
+    (incoming: SavedStore, mode: "replace" | "merge") => {
+      const nextStore =
+        mode === "merge" ? mergeStores(store, incoming) : incoming;
+      const saved = saveStore(nextStore);
+      if (!saved.ok) {
+        showToast(saved.error ?? "保存に失敗しました");
+        return;
+      }
+      setStore(nextStore);
+      setSelectedBoothId(null);
+
+      // Jump to the first day & hall that has entries so user sees their imported booths right away
+      for (const d of [1, 2, 3] as DayNumber[]) {
+        const ids = Object.keys(incoming.days[d]);
+        if (ids.length > 0) {
+          setDay(d);
+          const firstBooth = BOOTH_BY_ID.get(ids[0]);
+          if (firstBooth) setActivePageId(firstBooth.pageId);
+          break;
+        }
+      }
+
+      const { total } = countStoreEntries(incoming);
+      showToast(
+        mode === "merge"
+          ? `${total}件のデータを統合して取り込みました`
+          : `${total}件のデータを読み込みました`,
+      );
+    },
+    [store, showToast],
+  );
+
   const handleExportJson = useCallback(() => {
     const json = exportStoreJson(store);
     const blob = new Blob([json], { type: "application/json" });
@@ -292,19 +400,12 @@ export function App() {
     (raw: string) => {
       try {
         const imported = importStoreJson(raw, VALID_BOOTH_IDS);
-        const saved = saveStore(imported);
-        if (!saved.ok) {
-          showToast(saved.error ?? "保存に失敗しました");
-          return;
-        }
-        setStore(imported);
-        setSelectedBoothId(null);
-        showToast("バックアップJSONを読み込みました");
+        handleApplyImportedStore(imported, "replace");
       } catch {
         showToast("JSONの形式が正しくありません");
       }
     },
-    [showToast],
+    [handleApplyImportedStore, showToast],
   );
 
   const totalDaySaved = useMemo(
@@ -312,6 +413,7 @@ export function App() {
       Object.keys(dayEntries).filter((id) => VALID_BOOTH_IDS.has(id)).length,
     [dayEntries],
   );
+  const totalAllSaved = useMemo(() => countStoreEntries(store).total, [store]);
 
   return (
     <div className="app-shell">
@@ -454,11 +556,28 @@ export function App() {
           )}
         </div>
 
+        {/* Share / Phone Transfer Button */}
+        <button
+          type="button"
+          className="topbar-toggle"
+          onClick={() => setTransferOpen(true)}
+          title="PCからスマホへ転送・QRコード・JSON書き出し"
+        >
+          <Share2 size={15} />
+          <span>共有・転送</span>
+        </button>
+
         {/* Checklist Panel Toggle */}
         <button
           type="button"
           className={`topbar-toggle ${panelOpen ? "is-open" : ""}`}
-          onClick={() => setPanelOpen((v) => !v)}
+          onClick={() => {
+            if (panelOpen && selectedBoothId) {
+              setSelectedBoothId(null);
+            } else {
+              setPanelOpen((v) => !v);
+            }
+          }}
         >
           <ListChecks size={16} />
           <span className="tabular">リスト ({totalDaySaved})</span>
@@ -484,13 +603,17 @@ export function App() {
           onRouteOrderingChange={setRouteOrdering}
           route={calculatedRoute}
           coloredCountOnPage={coloredCountOnPage}
+          isPreviewVisible={isPreviewVisible}
+          onToggleBoothPreview={handleToggleBoothPreview}
+          onShowAllPreviews={handleShowAllPreviews}
+          onHideAllPreviews={handleHideAllPreviews}
         />
 
         {panelOpen && (
           <>
             <div
               className="panel-backdrop"
-              onClick={() => setPanelOpen(false)}
+              onClick={handleCloseSidePanel}
               aria-hidden="true"
             />
             {selectedBooth ? (
@@ -498,9 +621,12 @@ export function App() {
                 booth={selectedBooth}
                 day={day}
                 existing={dayEntries[selectedBooth.id]}
+                previewVisible={isPreviewVisible(selectedBooth.id)}
+                onTogglePreviewVisible={handleToggleBoothPreview}
                 onSave={handleSaveEntry}
                 onDelete={handleDeleteEntry}
-                onBack={() => setSelectedBoothId(null)}
+                onBackToList={() => setSelectedBoothId(null)}
+                onClosePanel={handleCloseSidePanel}
               />
             ) : (
               <ChecklistPanel
@@ -510,17 +636,42 @@ export function App() {
                 entries={dayEntries}
                 boothById={BOOTH_BY_ID}
                 selectedBoothId={selectedBoothId}
+                isPreviewVisible={isPreviewVisible}
+                onToggleBoothPreview={handleToggleBoothPreview}
                 onSelectBooth={jumpToBooth}
                 onQuickStatus={handleQuickStatus}
                 onDelete={handleDeleteEntry}
+                onOpenTransfer={() => setTransferOpen(true)}
                 onExportJson={handleExportJson}
                 onImportJson={handleImportJson}
-                onCloseMobile={() => setPanelOpen(false)}
+                onClosePanel={handleCloseSidePanel}
               />
             )}
           </>
         )}
       </main>
+
+      {transferOpen && (
+        <TransferModal
+          store={store}
+          validBoothIds={VALID_BOOTH_IDS}
+          onExportJson={handleExportJson}
+          onApplyImportedStore={handleApplyImportedStore}
+          onClose={() => setTransferOpen(false)}
+        />
+      )}
+
+      {incomingShare && (
+        <IncomingShareModal
+          incoming={incomingShare}
+          existingTotal={totalAllSaved}
+          onConfirm={(mode) => {
+            handleApplyImportedStore(incomingShare, mode);
+            setIncomingShare(null);
+          }}
+          onCancel={() => setIncomingShare(null)}
+        />
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

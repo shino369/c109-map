@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ExternalLink,
+  Eye,
+  EyeOff,
   ImagePlus,
   Loader2,
   RefreshCw,
@@ -29,9 +31,12 @@ interface BoothEditorProps {
   booth: MapBooth;
   day: DayNumber;
   existing?: BoothEntry;
+  previewVisible: boolean;
+  onTogglePreviewVisible: (boothId: string) => void;
   onSave: (entry: BoothEntry) => void;
   onDelete: (boothId: string) => void;
-  onBack: () => void;
+  onBackToList: () => void;
+  onClosePanel: () => void;
 }
 
 const SPACE_SIDES: { value: SpaceSide; label: string }[] = [
@@ -45,9 +50,12 @@ export function BoothEditor({
   booth,
   day,
   existing,
+  previewVisible,
+  onTogglePreviewVisible,
   onSave,
   onDelete,
-  onBack,
+  onBackToList,
+  onClosePanel,
 }: BoothEditorProps) {
   const [circleName, setCircleName] = useState(existing?.circleName ?? "");
   const [spaceSide, setSpaceSide] = useState<SpaceSide>(
@@ -248,6 +256,15 @@ export function BoothEditor({
     return () => window.removeEventListener("paste", onPaste);
   }, [handleFileSelected]);
 
+  // Close editor panel on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClosePanel();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClosePanel]);
+
   const handleSnsUrlChange = (nextUrl: string) => {
     setSnsUrl(nextUrl);
     if (!nextUrl.trim()) {
@@ -333,7 +350,7 @@ export function BoothEditor({
           <button
             type="button"
             className="icon-btn"
-            onClick={onBack}
+            onClick={onBackToList}
             aria-label="チェックリストに戻る"
             title="チェックリストに戻る"
           >
@@ -355,8 +372,9 @@ export function BoothEditor({
         <button
           type="button"
           className="icon-btn"
-          onClick={onBack}
-          aria-label="閉じる"
+          onClick={onClosePanel}
+          aria-label="パネルを閉じる"
+          title="閉じる (Esc)"
         >
           <X size={17} />
         </button>
@@ -615,6 +633,17 @@ export function BoothEditor({
                 }}
               >
                 サムネ解除
+              </button>
+            )}
+            {activePreview && (
+              <button
+                type="button"
+                className="subtle-btn"
+                onClick={() => onTogglePreviewVisible(booth.id)}
+                title="マップ上の小さな画像プレビュー窓を切替"
+              >
+                {previewVisible ? <Eye size={14} /> : <EyeOff size={14} />}
+                {previewVisible ? "マップ窓: 表示" : "マップ窓: 非表示"}
               </button>
             )}
           </div>

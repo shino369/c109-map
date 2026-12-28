@@ -12,7 +12,8 @@ Interactive Comic Market 109 (C109) floor map web application built for GitHub P
   - Blue: Interested (`気になる`)
   - Green: Success (`購入済`)
   - Grey: Failed to buy (`完売・断念`)
-- **Quick Checklist & Backup**: Filterable, priority-sorted checklist (`Red > Yellow > Blue > Green > Grey`) with one-tap status toggles, deletion with undo, local persistence (`localStorage`), and JSON export/import.
+- **Floating Image Preview Cards**: Toggleable floating thumbnail cards pinned to booths on the map with global Show All / Hide All controls, per-booth show/hide toggles, and full-size お品書き lightbox zoom.
+- **Quick Checklist & PC-to-Phone Transfer**: Filterable, priority-sorted checklist (`Red > Yellow > Blue > Green > Grey`) with one-tap status toggles, deletion with undo, local persistence (`localStorage`), QR code + compressed share URL transfer (with merge/replace import on mobile), and full JSON file / clipboard backup.
 - **Walkable Aisle Shortest Route**: Computes the shortest open-path visiting order (exact Held-Karp DP for up to 13 booths, 2-opt TSP for larger sets) routed along actual walkable aisles via grid Dijkstra + line-of-sight smoothing, with pure shortest-distance and priority-tier modes.
 
 ## Development
