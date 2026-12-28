@@ -89,14 +89,6 @@ export function TransferModal({
     };
   }, [store]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const handleCopyUrl = async () => {
     if (!shareUrl) return;
     try {
@@ -351,6 +343,9 @@ export function IncomingShareModal({
       role="dialog"
       aria-modal="true"
       aria-label="共有データの取り込み"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
     >
       <div className="modal-card modal-card-sm">
         <div className="panel-header">

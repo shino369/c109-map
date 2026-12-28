@@ -8,11 +8,9 @@ import React, {
 import {
   Eye,
   EyeOff,
-  ExternalLink,
   Maximize2,
   Minus,
   Paintbrush,
-  Pencil,
   Plus,
   RotateCcw,
   Route as RouteIcon,
@@ -24,7 +22,6 @@ import {
   getPageCache,
 } from "../lib/mapCanvasRenderer";
 import { hitTestBooth } from "../lib/mapHitTest";
-import { isSafeHttpUrl } from "../lib/snsThumbnail";
 import {
   PRIORITY_LIST,
   PRIORITY_META,
@@ -50,6 +47,12 @@ interface FloorMapCanvasProps {
   onPaintBrushChange: (brush: PaintBrush) => void;
   onBoothClick: (booth: MapBooth) => void;
   onRouteStopClick: (booth: MapBooth) => void;
+  onEditBooth: (booth: MapBooth) => void;
+  onOpenLightbox: (item: {
+    booth: MapBooth;
+    entry: BoothEntry;
+    imageUrl: string;
+  }) => void;
   routeEnabled: boolean;
   onRouteToggle: () => void;
   routeFilter: RouteFilter;
@@ -91,6 +94,8 @@ export function FloorMapCanvas({
   onPaintBrushChange,
   onBoothClick,
   onRouteStopClick,
+  onEditBooth,
+  onOpenLightbox,
   routeEnabled,
   onRouteToggle,
   routeFilter,
@@ -126,12 +131,8 @@ export function FloorMapCanvas({
 
   const [isPanning, setIsPanning] = useState(false);
   const [mobilePaintOpen, setMobilePaintOpen] = useState(false);
+  const [frontPreviewId, setFrontPreviewId] = useState<string | null>(null);
   const [hoveredBooth, setHoveredBooth] = useState<MapBooth | null>(null);
-  const [lightboxItem, setLightboxItem] = useState<{
-    booth: MapBooth;
-    entry: BoothEntry;
-    imageUrl: string;
-  } | null>(null);
 
   const pageImageItems = useMemo(() => {
     const items: {
@@ -447,15 +448,6 @@ export function FloorMapCanvas({
     scheduleDraw();
   }, [focusRequest, pageCache, vx, vy, vw, scheduleDraw]);
 
-  useEffect(() => {
-    if (!lightboxItem) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightboxItem(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lightboxItem]);
-
   const dragRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -555,7 +547,7 @@ export function FloorMapCanvas({
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (
       (e.target as HTMLElement).closest(
-        ".map-float-top, .map-float-bottom, .mobile-bottom-dock, .floating-preview-card, .lightbox-overlay",
+        ".map-float-top, .map-float-bottom, .mobile-bottom-dock, .mobile-paint-pill, .floating-preview-card, .lightbox-overlay",
       )
     ) {
       return;
@@ -888,6 +880,32 @@ export function FloorMapCanvas({
         </div>
       </div>
 
+      {/* Mobile Active Paint-Mode Banner (1-tap exit when tray is collapsed) */}
+      {paintBrush !== "select" && !mobilePaintOpen && (
+        <div className="mobile-paint-pill" role="status">
+          {paintBrush !== "clear" ? (
+            <span
+              className="color-dot"
+              style={{ background: PRIORITY_META[paintBrush].fill }}
+            />
+          ) : (
+            <Paintbrush size={13} />
+          )}
+          <span>
+            {paintBrush === "clear"
+              ? "色消しモード中"
+              : `${PRIORITY_META[paintBrush].shortLabel} 塗りモード中`}
+          </span>
+          <button
+            type="button"
+            className="mobile-paint-pill-exit"
+            onClick={() => onPaintBrushChange("select")}
+          >
+            解除
+          </button>
+        </div>
+      )}
+
       {/* Hybrid HiDPI 2D Canvas Floor Map */}
       <canvas
         ref={canvasRef}
@@ -953,14 +971,15 @@ export function FloorMapCanvas({
                   if (el) cardElsRef.current.set(id, el);
                   else cardElsRef.current.delete(id);
                 }}
-                className={`floating-preview-card ${selectedBoothId === id ? "is-selected" : ""}`}
+                className={`floating-preview-card ${selectedBoothId === id ? "is-selected" : ""} ${frontPreviewId === id ? "is-front" : ""}`}
                 style={{ borderTopColor: borderCol }}
+                onPointerDown={() => setFrontPreviewId(id)}
               >
                 <div className="floating-preview-head">
                   <button
                     type="button"
                     className="floating-preview-code"
-                    onClick={() => onRouteStopClick(item.booth)}
+                    onClick={() => onEditBooth(item.booth)}
                     title={`${item.booth.displayId} を編集`}
                   >
                     {item.booth.displayId}
@@ -972,7 +991,7 @@ export function FloorMapCanvas({
                     aria-label={`${item.booth.displayId} の画像を拡大`}
                     title="画像を拡大表示"
                     onClick={() =>
-                      setLightboxItem({
+                      onOpenLightbox({
                         booth: item.booth,
                         entry: item.entry,
                         imageUrl: item.imageUrl,
@@ -995,7 +1014,7 @@ export function FloorMapCanvas({
                   type="button"
                   className="floating-preview-img-btn"
                   onClick={() =>
-                    setLightboxItem({
+                    onOpenLightbox({
                       booth: item.booth,
                       entry: item.entry,
                       imageUrl: item.imageUrl,
@@ -1013,7 +1032,7 @@ export function FloorMapCanvas({
                 <button
                   type="button"
                   className="floating-preview-name"
-                  onClick={() => onRouteStopClick(item.booth)}
+                  onClick={() => onEditBooth(item.booth)}
                   title={`${item.booth.displayId} を編集`}
                 >
                   {item.entry.circleName || item.booth.hall}
@@ -1065,92 +1084,6 @@ export function FloorMapCanvas({
                   ? PRIORITY_META[hoveredEntry.color].label
                   : "クリックして登録")}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Full-size Image Lightbox */}
-      {lightboxItem && (
-        <div
-          className="lightbox-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label="お品書き画像拡大表示"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setLightboxItem(null);
-          }}
-        >
-          <div className="lightbox-card">
-            <div className="panel-header lightbox-header">
-              <div className="lightbox-title-wrap">
-                {lightboxItem.entry.color && (
-                  <span
-                    className="color-dot"
-                    style={{
-                      background: PRIORITY_META[lightboxItem.entry.color].fill,
-                    }}
-                  />
-                )}
-                <div className="lightbox-title-text">
-                  <h2 className="panel-title">
-                    <span className="tabular">
-                      {lightboxItem.booth.displayId}
-                      {lightboxItem.entry.spaceSide}
-                    </span>
-                  </h2>
-                  <span className="panel-subtitle lightbox-subtitle">
-                    {lightboxItem.entry.circleName || lightboxItem.booth.hall}
-                  </span>
-                </div>
-              </div>
-              <div className="lightbox-actions">
-                <button
-                  type="button"
-                  className="subtle-btn"
-                  onClick={() => {
-                    const targetBooth = lightboxItem.booth;
-                    setLightboxItem(null);
-                    onRouteStopClick(targetBooth);
-                  }}
-                >
-                  <Pencil size={14} />
-                  編集
-                </button>
-                {lightboxItem.entry.snsUrl &&
-                  isSafeHttpUrl(lightboxItem.entry.snsUrl) && (
-                    <a
-                      href={lightboxItem.entry.snsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="subtle-btn"
-                      style={{ textDecoration: "none" }}
-                    >
-                      <ExternalLink size={14} />
-                      SNS
-                    </a>
-                  )}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setLightboxItem(null)}
-                  aria-label="閉じる"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-            </div>
-            <div className="lightbox-img-wrap">
-              <img
-                src={lightboxItem.imageUrl}
-                alt={
-                  lightboxItem.entry.circleName || lightboxItem.booth.displayId
-                }
-                className="lightbox-img"
-              />
-            </div>
-            {lightboxItem.entry.memo && (
-              <div className="lightbox-memo">{lightboxItem.entry.memo}</div>
-            )}
           </div>
         </div>
       )}

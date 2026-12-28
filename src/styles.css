@@ -57,6 +57,13 @@ textarea {
   color: inherit;
 }
 
+button:focus-visible,
+a:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -296,7 +303,8 @@ textarea {
 
 .mobile-day-select,
 .mobile-search-btn,
-.mobile-bottom-dock {
+.mobile-bottom-dock,
+.mobile-paint-pill {
   display: none;
 }
 
@@ -829,6 +837,7 @@ textarea {
 
 .select-input {
   flex: 1;
+  min-width: 0;
   height: 32px;
   padding: 0 8px;
   font-size: var(--text-sm);
@@ -1190,6 +1199,46 @@ textarea {
   background: #f1f5f9;
 }
 
+.preview-box-btn {
+  position: relative;
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  cursor: zoom-in;
+  display: block;
+}
+
+.preview-zoom-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.76);
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
+.unsaved-badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .preview-empty {
   padding: 16px;
   text-align: center;
@@ -1362,6 +1411,10 @@ textarea {
 .floating-preview-card.is-selected {
   box-shadow: 0 8px 24px rgba(29, 78, 216, 0.28);
   z-index: 18;
+}
+
+.floating-preview-card.is-front {
+  z-index: 19;
 }
 
 .floating-preview-head {
@@ -1537,6 +1590,57 @@ textarea {
   .map-float-top,
   .map-float-bottom {
     display: none;
+  }
+
+  .mobile-paint-pill {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 22;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px 5px 11px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.9);
+    color: #ffffff;
+    font-size: 0.78rem;
+    font-weight: 600;
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(8px);
+    white-space: nowrap;
+  }
+
+  .mobile-paint-pill-exit {
+    border: none;
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* Prevent iOS Safari auto-zoom on form fields (< 16px triggers zoom) */
+  .text-input,
+  .text-area,
+  .search-input,
+  .select-input,
+  .mobile-day-select {
+    font-size: 16px;
+  }
+
+  .icon-btn,
+  .quick-status-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .panel-footer,
+  .editor-footer {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
 
   .mobile-bottom-dock {
@@ -1726,8 +1830,7 @@ textarea {
 }
 
 /* Transfer & Lightbox Modals */
-.modal-overlay,
-.lightbox-overlay {
+.modal-overlay {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.5);
@@ -1737,6 +1840,18 @@ textarea {
   justify-content: center;
   padding: 16px;
   z-index: 90;
+}
+
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 95;
 }
 
 .modal-card {

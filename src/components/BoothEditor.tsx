@@ -6,6 +6,8 @@ import {
   EyeOff,
   ImagePlus,
   Loader2,
+  MapPin,
+  Maximize2,
   RefreshCw,
   Save,
   Trash2,
@@ -33,6 +35,12 @@ interface BoothEditorProps {
   existing?: BoothEntry;
   previewVisible: boolean;
   onTogglePreviewVisible: (boothId: string) => void;
+  onFocusMap: (booth: MapBooth) => void;
+  onOpenLightbox: (item: {
+    booth: MapBooth;
+    entry: BoothEntry;
+    imageUrl: string;
+  }) => void;
   onSave: (entry: BoothEntry) => void;
   onDelete: (boothId: string) => void;
   onBackToList: () => void;
@@ -52,6 +60,8 @@ export function BoothEditor({
   existing,
   previewVisible,
   onTogglePreviewVisible,
+  onFocusMap,
+  onOpenLightbox,
   onSave,
   onDelete,
   onBackToList,
@@ -256,15 +266,6 @@ export function BoothEditor({
     return () => window.removeEventListener("paste", onPaste);
   }, [handleFileSelected]);
 
-  // Close editor panel on Escape
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClosePanel();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClosePanel]);
-
   const handleSnsUrlChange = (nextUrl: string) => {
     setSnsUrl(nextUrl);
     if (!nextUrl.trim()) {
@@ -298,9 +299,13 @@ export function BoothEditor({
     let finalMedia = safeSnsUrl ? snsMediaUrls : [];
     let finalAuthor = safeSnsUrl ? snsAuthor : undefined;
 
-    // Ensure immediate Enter or Save click resolves SNS thumbnail if needed
+    // Auto-resolve SNS thumbnail on immediate Enter/Save only when the user entered a new URL
+    // and has not uploaded a custom image (avoids blocking offline/venue saves for unchanged URLs)
+    const urlChangedFromSaved = safeSnsUrl !== (existing?.snsUrl ?? "").trim();
     if (
       safeSnsUrl &&
+      !cleanedCustomImage &&
+      urlChangedFromSaved &&
       (!finalThumb || safeSnsUrl !== lastFetchedUrlRef.current)
     ) {
       setSaving(true);
@@ -340,6 +345,40 @@ export function BoothEditor({
   const isAbsentToday = booth.absentDays.includes(day);
   const safeExternalUrl =
     snsUrl.trim() && isSafeHttpUrl(snsUrl.trim()) ? snsUrl.trim() : "";
+  const isDirty = existing
+    ? circleName !== (existing.circleName ?? "") ||
+      spaceSide !== (existing.spaceSide ?? "") ||
+      color !== (existing.color ?? null) ||
+      snsUrl !== (existing.snsUrl ?? "") ||
+      customImage !== (existing.customImage ?? "") ||
+      snsThumbnailUrl !== (existing.snsThumbnailUrl ?? "") ||
+      memo !== (existing.memo ?? "")
+    : Boolean(
+        circleName.trim() ||
+        snsUrl.trim() ||
+        customImage ||
+        snsThumbnailUrl ||
+        memo.trim(),
+      );
+
+  const openEditorLightbox = () => {
+    if (!activePreview) return;
+    onOpenLightbox({
+      booth,
+      entry: {
+        boothId: booth.id,
+        circleName: circleName.trim(),
+        spaceSide,
+        color,
+        snsUrl: safeExternalUrl,
+        customImage,
+        snsThumbnailUrl,
+        memo: memo.trim(),
+        updatedAt: existing?.updatedAt ?? Date.now(),
+      },
+      imageUrl: activePreview,
+    });
+  };
 
   return (
     <form className="side-panel" onSubmit={(e) => void handleSubmit(e)}>
@@ -369,15 +408,26 @@ export function BoothEditor({
             </h2>
           </div>
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onClosePanel}
-          aria-label="パネルを閉じる"
-          title="閉じる (Esc)"
-        >
-          <X size={17} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => onFocusMap(booth)}
+            aria-label="マップ上で場所を表示"
+            title="マップ上で場所を表示"
+          >
+            <MapPin size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClosePanel}
+            aria-label="パネルを閉じる"
+            title="閉じる (Esc)"
+          >
+            <X size={17} />
+          </button>
+        </div>
       </div>
 
       <div className="editor-body">
@@ -458,7 +508,6 @@ export function BoothEditor({
             placeholder="例: サークル名・作家名"
             value={circleName}
             onChange={(e) => setCircleName(e.target.value)}
-            autoFocus
           />
         </div>
 
@@ -553,16 +602,28 @@ export function BoothEditor({
 
           <div className="preview-box">
             {activePreview ? (
-              <img
-                src={activePreview}
-                alt={circleName || booth.displayId}
-                className="preview-img"
-              />
+              <button
+                type="button"
+                className="preview-box-btn"
+                onClick={openEditorLightbox}
+                aria-label="お品書き画像を拡大表示"
+                title="クリックして画像を拡大表示"
+              >
+                <img
+                  src={activePreview}
+                  alt={circleName || booth.displayId}
+                  className="preview-img"
+                />
+                <span className="preview-zoom-badge">
+                  <Maximize2 size={13} />
+                  拡大
+                </span>
+              </button>
             ) : (
               <div className="preview-empty">
                 画像なしの場合はSNS URLのサムネイルを使用します。
                 <br />
-                ファイル選択または Ctrl+V で画像を貼り付けできます。
+                ファイル選択（PCは Ctrl+V 貼付も可）で追加できます。
               </div>
             )}
           </div>
@@ -706,10 +767,17 @@ export function BoothEditor({
         ) : (
           <span />
         )}
-        <button type="submit" className="primary-btn" disabled={saving}>
-          {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
-          {saving ? "取得・保存中..." : "保存する"}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {isDirty && <span className="unsaved-badge">未保存</span>}
+          <button type="submit" className="primary-btn" disabled={saving}>
+            {saving ? (
+              <Loader2 size={15} className="spin" />
+            ) : (
+              <Save size={15} />
+            )}
+            {saving ? "取得・保存中..." : "保存する"}
+          </button>
+        </div>
       </div>
     </form>
   );

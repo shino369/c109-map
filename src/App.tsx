@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ListChecks, Search, Share2, X } from "lucide-react";
+import {
+  ExternalLink,
+  ListChecks,
+  Pencil,
+  Search,
+  Share2,
+  X,
+} from "lucide-react";
 import mapDataRaw from "./data/c109-map.json";
 import { BoothEditor } from "./components/BoothEditor";
 import { ChecklistPanel } from "./components/ChecklistPanel";
@@ -7,6 +14,7 @@ import { FloorMapCanvas, type PaintBrush } from "./components/FloorMapCanvas";
 import { IncomingShareModal, TransferModal } from "./components/TransferModal";
 import { searchBooths } from "./lib/boothSearch";
 import { calculateWalkableRoute } from "./lib/routePlanner";
+import { isSafeHttpUrl } from "./lib/snsThumbnail";
 import {
   countStoreEntries,
   decodeSharePayload,
@@ -62,6 +70,11 @@ export function App() {
 
   const [transferOpen, setTransferOpen] = useState(false);
   const [incomingShare, setIncomingShare] = useState<SavedStore | null>(null);
+  const [lightboxItem, setLightboxItem] = useState<{
+    booth: MapBooth;
+    entry: BoothEntry;
+    imageUrl: string;
+  } | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -76,13 +89,6 @@ export function App() {
 
   const prevPriorityRef = useRef<Record<string, PriorityColor>>({});
   const toastTimerRef = useRef<number | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (mobileSearchOpen) {
-      window.requestAnimationFrame(() => searchInputRef.current?.focus());
-    }
-  }, [mobileSearchOpen]);
 
   const showToast = useCallback((message: string, undo?: () => void) => {
     if (toastTimerRef.current !== null)
@@ -226,10 +232,23 @@ export function App() {
     ? (BOOTH_BY_ID.get(selectedBoothId) ?? null)
     : null;
 
-  const jumpToBooth = useCallback((booth: MapBooth) => {
+  const openBoothEditor = useCallback((booth: MapBooth) => {
     setActivePageId(booth.pageId);
     setSelectedBoothId(booth.id);
     setPanelOpen(true);
+    setFocusRequest((prev) => ({
+      boothId: booth.id,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setSearchOpen(false);
+    setMobileSearchOpen(false);
+  }, []);
+
+  const focusBoothOnMap = useCallback((booth: MapBooth) => {
+    const isMobile = typeof window !== "undefined" && window.innerWidth < 1024;
+    setActivePageId(booth.pageId);
+    setSelectedBoothId(booth.id);
+    setPanelOpen(!isMobile);
     setFocusRequest((prev) => ({
       boothId: booth.id,
       nonce: (prev?.nonce ?? 0) + 1,
@@ -243,6 +262,34 @@ export function App() {
     setPanelOpen(false);
   }, []);
 
+  // Centralized Escape key handling: closes only the topmost active layer
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (lightboxItem) {
+        setLightboxItem(null);
+      } else if (incomingShare) {
+        setIncomingShare(null);
+      } else if (transferOpen) {
+        setTransferOpen(false);
+      } else if (mobileSearchOpen) {
+        setMobileSearchOpen(false);
+        setSearchOpen(false);
+      } else if (panelOpen) {
+        handleCloseSidePanel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    lightboxItem,
+    incomingShare,
+    transferOpen,
+    mobileSearchOpen,
+    panelOpen,
+    handleCloseSidePanel,
+  ]);
+
   const handleSaveEntry = useCallback(
     (entry: BoothEntry) => {
       setStore((prev) => ({
@@ -255,6 +302,9 @@ export function App() {
           },
         },
       }));
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        setPanelOpen(false);
+      }
       const b = BOOTH_BY_ID.get(entry.boothId);
       showToast(`${b?.displayId ?? entry.boothId} を保存しました`);
     },
@@ -537,7 +587,6 @@ export function App() {
         >
           <Search size={15} className="search-icon" />
           <input
-            ref={searchInputRef}
             type="text"
             className="search-input"
             placeholder="東ア12・サークル名で検索..."
@@ -550,7 +599,7 @@ export function App() {
             onKeyDown={(e) => {
               if (e.key === "Enter" && searchResults.length > 0) {
                 e.preventDefault();
-                jumpToBooth(searchResults[0]);
+                focusBoothOnMap(searchResults[0]);
                 setSearchQuery("");
               } else if (e.key === "Escape") {
                 setSearchOpen(false);
@@ -591,7 +640,7 @@ export function App() {
                         type="button"
                         className="search-result-btn"
                         onClick={() => {
-                          jumpToBooth(b);
+                          focusBoothOnMap(b);
                           setSearchQuery("");
                         }}
                       >
@@ -642,12 +691,13 @@ export function App() {
 
           <button
             type="button"
-            className={`topbar-toggle ${panelOpen ? "is-open" : ""}`}
+            className={`topbar-toggle ${panelOpen && !selectedBoothId ? "is-open" : ""}`}
             onClick={() => {
-              if (panelOpen && selectedBoothId) {
-                setSelectedBoothId(null);
+              if (panelOpen && !selectedBoothId) {
+                setPanelOpen(false);
               } else {
-                setPanelOpen((v) => !v);
+                setSelectedBoothId(null);
+                setPanelOpen(true);
               }
             }}
           >
@@ -669,7 +719,9 @@ export function App() {
           paintBrush={paintBrush}
           onPaintBrushChange={setPaintBrush}
           onBoothClick={handleBoothClick}
-          onRouteStopClick={jumpToBooth}
+          onRouteStopClick={focusBoothOnMap}
+          onEditBooth={openBoothEditor}
+          onOpenLightbox={setLightboxItem}
           routeEnabled={routeEnabled}
           onRouteToggle={() => setRouteEnabled((v) => !v)}
           routeFilter={routeFilter}
@@ -698,6 +750,8 @@ export function App() {
                 existing={dayEntries[selectedBooth.id]}
                 previewVisible={isPreviewVisible(selectedBooth.id)}
                 onTogglePreviewVisible={handleToggleBoothPreview}
+                onFocusMap={focusBoothOnMap}
+                onOpenLightbox={setLightboxItem}
                 onSave={handleSaveEntry}
                 onDelete={handleDeleteEntry}
                 onBackToList={() => setSelectedBoothId(null)}
@@ -713,7 +767,7 @@ export function App() {
                 selectedBoothId={selectedBoothId}
                 isPreviewVisible={isPreviewVisible}
                 onToggleBoothPreview={handleToggleBoothPreview}
-                onSelectBooth={jumpToBooth}
+                onSelectBooth={openBoothEditor}
                 onQuickStatus={handleQuickStatus}
                 onDelete={handleDeleteEntry}
                 onOpenTransfer={() => setTransferOpen(true)}
@@ -725,6 +779,91 @@ export function App() {
           </>
         )}
       </main>
+
+      {lightboxItem && (
+        <div
+          className="lightbox-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="お品書き画像拡大表示"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLightboxItem(null);
+          }}
+        >
+          <div className="lightbox-card">
+            <div className="panel-header lightbox-header">
+              <div className="lightbox-title-wrap">
+                {lightboxItem.entry.color && (
+                  <span
+                    className="color-dot"
+                    style={{
+                      background: PRIORITY_META[lightboxItem.entry.color].fill,
+                    }}
+                  />
+                )}
+                <div className="lightbox-title-text">
+                  <h2 className="panel-title">
+                    <span className="tabular">
+                      {lightboxItem.booth.displayId}
+                      {lightboxItem.entry.spaceSide}
+                    </span>
+                  </h2>
+                  <span className="panel-subtitle lightbox-subtitle">
+                    {lightboxItem.entry.circleName || lightboxItem.booth.hall}
+                  </span>
+                </div>
+              </div>
+              <div className="lightbox-actions">
+                <button
+                  type="button"
+                  className="subtle-btn"
+                  onClick={() => {
+                    const targetBooth = lightboxItem.booth;
+                    setLightboxItem(null);
+                    openBoothEditor(targetBooth);
+                  }}
+                >
+                  <Pencil size={14} />
+                  編集
+                </button>
+                {lightboxItem.entry.snsUrl &&
+                  isSafeHttpUrl(lightboxItem.entry.snsUrl) && (
+                    <a
+                      href={lightboxItem.entry.snsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="subtle-btn"
+                      style={{ textDecoration: "none" }}
+                    >
+                      <ExternalLink size={14} />
+                      SNS
+                    </a>
+                  )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setLightboxItem(null)}
+                  aria-label="閉じる"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+            <div className="lightbox-img-wrap">
+              <img
+                src={lightboxItem.imageUrl}
+                alt={
+                  lightboxItem.entry.circleName || lightboxItem.booth.displayId
+                }
+                className="lightbox-img"
+              />
+            </div>
+            {lightboxItem.entry.memo && (
+              <div className="lightbox-memo">{lightboxItem.entry.memo}</div>
+            )}
+          </div>
+        </div>
+      )}
 
       {transferOpen && (
         <TransferModal
