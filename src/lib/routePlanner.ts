@@ -1,3 +1,4 @@
+import { boothCenter } from "./mapHitTest";
 import {
   PRIORITY_META,
   type BoothEntry,
@@ -25,10 +26,6 @@ const METERS_PER_SVG_UNIT: Record<PageId, number> = {
   south12: 0.19,
 };
 
-/**
- * Fine navigation cell size (2.2 SVG units) ensures even East 1-3's narrowest
- * vertical island aisles (3.6 SVG units) remain open and walkable.
- */
 const CELL_SIZE = 2.2;
 const SQRT2 = Math.SQRT2;
 const DIRS: [number, number, number][] = [
@@ -50,20 +47,20 @@ interface NavGrid {
   blocked: Uint8Array;
 }
 
-function boothCenter(b: MapBooth): [number, number] {
-  if (b.poly && b.poly.length > 0) {
-    let sx = 0;
-    let sy = 0;
-    for (const [px, py] of b.poly) {
-      sx += px;
-      sy += py;
-    }
-    return [sx / b.poly.length, sy / b.poly.length];
-  }
-  return [b.x + b.w / 2, b.y + b.h / 2];
+interface CachedPairPath {
+  pts: [number, number][];
+  len: number;
 }
 
-function buildNavGrid(page: MapPage): NavGrid {
+// Persistent per-page obstacle grid & pairwise aisle path caches (steady-state reuse)
+const navGridCache = new Map<PageId, NavGrid>();
+const pairPathCache = new Map<string, CachedPairPath>();
+const MAX_PAIR_CACHE = 4096;
+
+function getNavGrid(page: MapPage): NavGrid {
+  const existing = navGridCache.get(page.id);
+  if (existing) return existing;
+
   const [vx, vy, vw, vh] = page.viewBox;
   const cols = Math.ceil(vw / CELL_SIZE);
   const rows = Math.ceil(vh / CELL_SIZE);
@@ -105,7 +102,9 @@ function buildNavGrid(page: MapPage): NavGrid {
     }
   }
 
-  return { vx, vy, cols, rows, blocked };
+  const grid: NavGrid = { vx, vy, cols, rows, blocked };
+  navGridCache.set(page.id, grid);
+  return grid;
 }
 
 function toGrid(grid: NavGrid, x: number, y: number): [number, number] {
@@ -202,9 +201,11 @@ function smoothCellPath(grid: NavGrid, cells: number[]): [number, number][] {
   );
 }
 
+/** Allocation-free binary min-heap for fast grid Dijkstra */
 class MinHeap {
   private nodes: number[] = [];
   private costs: number[] = [];
+  poppedCost = 0;
 
   get size(): number {
     return this.nodes.length;
@@ -216,9 +217,9 @@ class MinHeap {
     this.siftUp(this.nodes.length - 1);
   }
 
-  pop(): [number, number] {
+  pop(): number {
     const topNode = this.nodes[0];
-    const topCost = this.costs[0];
+    this.poppedCost = this.costs[0];
     const lastNode = this.nodes.pop()!;
     const lastCost = this.costs.pop()!;
     if (this.nodes.length > 0) {
@@ -226,56 +227,65 @@ class MinHeap {
       this.costs[0] = lastCost;
       this.siftDown(0);
     }
-    return [topNode, topCost];
+    return topNode;
   }
 
   private siftUp(i: number): void {
+    const nodes = this.nodes;
+    const costs = this.costs;
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (this.costs[p] <= this.costs[i]) break;
-      [this.nodes[p], this.nodes[i]] = [this.nodes[i], this.nodes[p]];
-      [this.costs[p], this.costs[i]] = [this.costs[i], this.costs[p]];
+      if (costs[p] <= costs[i]) break;
+      const tn = nodes[p];
+      nodes[p] = nodes[i];
+      nodes[i] = tn;
+      const tc = costs[p];
+      costs[p] = costs[i];
+      costs[i] = tc;
       i = p;
     }
   }
 
   private siftDown(i: number): void {
-    const n = this.nodes.length;
+    const nodes = this.nodes;
+    const costs = this.costs;
+    const n = nodes.length;
     while (true) {
       let smallest = i;
-      const l = i * 2 + 1;
+      const l = (i << 1) + 1;
       const r = l + 1;
-      if (l < n && this.costs[l] < this.costs[smallest]) smallest = l;
-      if (r < n && this.costs[r] < this.costs[smallest]) smallest = r;
+      if (l < n && costs[l] < costs[smallest]) smallest = l;
+      if (r < n && costs[r] < costs[smallest]) smallest = r;
       if (smallest === i) break;
-      [this.nodes[smallest], this.nodes[i]] = [
-        this.nodes[i],
-        this.nodes[smallest],
-      ];
-      [this.costs[smallest], this.costs[i]] = [
-        this.costs[i],
-        this.costs[smallest],
-      ];
+      const tn = nodes[smallest];
+      nodes[smallest] = nodes[i];
+      nodes[i] = tn;
+      const tc = costs[smallest];
+      costs[smallest] = costs[i];
+      costs[i] = tc;
       i = smallest;
     }
   }
 }
 
-interface DijkstraResult {
-  dist: Float64Array;
-  prev: Int32Array;
-}
+// Reusable scratch buffers sized to the largest grid
+let scratchDist = new Float64Array(0);
+let scratchPrev = new Int32Array(0);
 
 function runDijkstraFrom(
   grid: NavGrid,
   startCell: number,
   targetSet: Set<number>,
-): DijkstraResult {
+): Int32Array {
   const total = grid.cols * grid.rows;
-  const dist = new Float64Array(total);
-  dist.fill(Infinity);
-  const prev = new Int32Array(total);
-  prev.fill(-1);
+  if (scratchDist.length < total) {
+    scratchDist = new Float64Array(total);
+    scratchPrev = new Int32Array(total);
+  }
+  const dist = scratchDist;
+  const prev = scratchPrev;
+  dist.fill(Infinity, 0, total);
+  prev.fill(-1, 0, total);
 
   dist[startCell] = 0;
   const heap = new MinHeap();
@@ -283,9 +293,11 @@ function runDijkstraFrom(
 
   let remainingTargets = targetSet.size;
   const seenTargets = new Set<number>();
+  const { cols, rows, blocked } = grid;
 
   while (heap.size > 0) {
-    const [cur, d] = heap.pop();
+    const cur = heap.pop();
+    const d = heap.poppedCost;
     if (d > dist[cur]) continue;
 
     if (targetSet.has(cur) && !seenTargets.has(cur)) {
@@ -294,21 +306,18 @@ function runDijkstraFrom(
       if (remainingTargets === 0) break;
     }
 
-    const cc = cur % grid.cols;
-    const cr = Math.floor(cur / grid.cols);
+    const cc = cur % cols;
+    const cr = (cur - cc) / cols;
 
-    for (const [dc, dr, stepCost] of DIRS) {
+    for (let k = 0; k < 8; k++) {
+      const [dc, dr, stepCost] = DIRS[k];
       const nc = cc + dc;
       const nr = cr + dr;
-      if (nc < 0 || nc >= grid.cols || nr < 0 || nr >= grid.rows) continue;
-      const next = nr * grid.cols + nc;
-      if (grid.blocked[next]) continue;
+      if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+      const next = nr * cols + nc;
+      if (blocked[next]) continue;
       if (dc !== 0 && dr !== 0) {
-        if (
-          grid.blocked[cr * grid.cols + nc] ||
-          grid.blocked[nr * grid.cols + cc]
-        )
-          continue;
+        if (blocked[cr * cols + nc] || blocked[nr * cols + cc]) continue;
       }
       const nd = d + stepCost;
       if (nd < dist[next]) {
@@ -319,7 +328,7 @@ function runDijkstraFrom(
     }
   }
 
-  return { dist, prev };
+  return prev;
 }
 
 function reconstructPath(
@@ -353,7 +362,6 @@ function polylineLength(pts: [number, number][]): number {
   return len;
 }
 
-/** Exact Held-Karp open-path TSP for n <= 13 */
 function solveHeldKarp(dist: number[][], fixedStart: number | null): number[] {
   const n = dist.length;
   if (n <= 1) return n === 1 ? [0] : [];
@@ -415,7 +423,6 @@ function solveHeldKarp(dist: number[][], fixedStart: number | null): number[] {
   return order;
 }
 
-/** Multi-start Nearest Neighbor + symmetric 2-opt open-path TSP for n > 13 */
 function solveHeuristicTsp(
   dist: number[][],
   fixedStart: number | null,
@@ -510,6 +517,12 @@ function solveSubOrder(
   return localOrder.map((li) => indices[li]);
 }
 
+function pairCacheKey(pageId: PageId, cellA: number, cellB: number): string {
+  return cellA <= cellB
+    ? `${pageId}:${cellA}:${cellB}`
+    : `${pageId}:${cellB}:${cellA}`;
+}
+
 export function calculateWalkableRoute(
   page: MapPage,
   entries: DayEntries,
@@ -538,7 +551,7 @@ export function calculateWalkableRoute(
 
   if (targets.length < 2) return null;
 
-  const grid = buildNavGrid(page);
+  const grid = getNavGrid(page);
   const accessCells = targets.map((t) =>
     findNearestWalkableCell(grid, t.center[0], t.center[1]),
   );
@@ -552,24 +565,55 @@ export function calculateWalkableRoute(
     () => new Array<[number, number][] | null>(n).fill(null),
   );
 
-  // Compute strictly symmetric pairwise aisle paths (only upper triangle j > i)
+  // Fill symmetric pairwise paths using cached results first; only run Dijkstra for cache misses
   for (let i = 0; i < n; i++) {
     distMatrix[i][i] = 0;
     if (i === n - 1) break;
 
+    const uncachedIndices: number[] = [];
     const remainingTargets = new Set<number>();
-    for (let j = i + 1; j < n; j++) remainingTargets.add(accessCells[j]);
-
-    const { prev } = runDijkstraFrom(grid, accessCells[i], remainingTargets);
 
     for (let j = i + 1; j < n; j++) {
-      const pts = reconstructPath(grid, prev, accessCells[i], accessCells[j]);
+      const ca = accessCells[i];
+      const cb = accessCells[j];
+      const key = pairCacheKey(page.id, ca, cb);
+      const cached = pairPathCache.get(key);
+      if (cached) {
+        const forward = ca <= cb ? cached.pts : [...cached.pts].reverse();
+        const backward = ca <= cb ? [...cached.pts].reverse() : cached.pts;
+        pathMatrix[i][j] = forward;
+        pathMatrix[j][i] = backward;
+        distMatrix[i][j] = cached.len;
+        distMatrix[j][i] = cached.len;
+      } else {
+        uncachedIndices.push(j);
+        remainingTargets.add(cb);
+      }
+    }
+
+    if (uncachedIndices.length === 0) continue;
+
+    const prev = runDijkstraFrom(grid, accessCells[i], remainingTargets);
+
+    for (const j of uncachedIndices) {
+      const ca = accessCells[i];
+      const cb = accessCells[j];
+      const pts = reconstructPath(grid, prev, ca, cb);
       if (pts) {
         const len = polylineLength(pts);
         pathMatrix[i][j] = pts;
         pathMatrix[j][i] = [...pts].reverse();
         distMatrix[i][j] = len;
         distMatrix[j][i] = len;
+
+        if (pairPathCache.size >= MAX_PAIR_CACHE) {
+          pairPathCache.clear();
+        }
+        const canonical = ca <= cb ? pts : [...pts].reverse();
+        pairPathCache.set(pairCacheKey(page.id, ca, cb), {
+          pts: canonical,
+          len,
+        });
       } else {
         const fallback: [number, number][] = [
           targets[i].center,

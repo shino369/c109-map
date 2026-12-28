@@ -668,8 +668,11 @@ textarea {
 /* Hover Tooltip */
 .map-tooltip {
   position: absolute;
+  left: 0;
+  top: 0;
   pointer-events: none;
   z-index: 40;
+  will-change: transform;
   background: rgba(15, 23, 42, 0.94);
   color: #ffffff;
   border-radius: var(--radius-md);
@@ -1367,8 +1370,11 @@ textarea {
 
 .floating-preview-card {
   position: absolute;
+  left: 0;
+  top: 0;
   width: 94px;
   height: 114px;
+  will-change: transform;
   background: rgba(255, 255, 255, 0.97);
   border: 1px solid var(--border);
   border-top: 3px solid var(--accent);

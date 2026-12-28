@@ -83,12 +83,37 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 5000);
   }, []);
 
+  const isFirstMountRef = useRef(true);
+  const hasPendingSaveRef = useRef(false);
+  const latestStoreRef = useRef(store);
+  latestStoreRef.current = store;
+
+  // Debounced localStorage persistence (skips redundant initial mount rewrite, flushes only if dirty)
   useEffect(() => {
-    const res = saveStore(store);
-    if (!res.ok && res.error) {
-      showToast(res.error);
+    if (isFirstMountRef.current) {
+      isFirstMountRef.current = false;
+      return;
     }
+    hasPendingSaveRef.current = true;
+    const timer = window.setTimeout(() => {
+      hasPendingSaveRef.current = false;
+      const res = saveStore(latestStoreRef.current);
+      if (!res.ok && res.error) {
+        showToast(res.error);
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
   }, [store, showToast]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (!hasPendingSaveRef.current) return;
+      hasPendingSaveRef.current = false;
+      saveStore(latestStoreRef.current);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
 
   // Detect incoming PC->phone shared payload in URL hash (#data=...)
   useEffect(() => {

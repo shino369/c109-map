@@ -16,12 +16,17 @@ import {
   Route as RouteIcon,
   X,
 } from "lucide-react";
+import {
+  clearStaticSheetCaches,
+  drawFloorMap,
+  getPageCache,
+} from "../lib/mapCanvasRenderer";
+import { hitTestBooth } from "../lib/mapHitTest";
 import { isSafeHttpUrl } from "../lib/snsThumbnail";
 import {
   PRIORITY_LIST,
   PRIORITY_META,
   type BoothEntry,
-  type BoothStatus,
   type CalculatedRoute,
   type DayEntries,
   type DayNumber,
@@ -63,357 +68,6 @@ interface Viewport {
   scale: number;
 }
 
-function boothPolygonPoints(b: MapBooth): string {
-  return b.poly!.map(([x, y]) => `${x},${y}`).join(" ");
-}
-
-function boothCenter(b: MapBooth): [number, number] {
-  if (b.poly && b.poly.length > 0) {
-    let sx = 0;
-    let sy = 0;
-    for (const [px, py] of b.poly) {
-      sx += px;
-      sy += py;
-    }
-    return [sx / b.poly.length, sy / b.poly.length];
-  }
-  return [b.x + b.w / 2, b.y + b.h / 2];
-}
-
-function boothFontSize(b: MapBooth): number {
-  const minDim = b.poly ? 6.8 : Math.min(b.w, b.h);
-  const digits = b.number >= 10 ? 2 : 1;
-  return Math.max(3.6, Math.min(minDim * (digits === 2 ? 0.62 : 0.72), 6.2));
-}
-
-const StaticArchitectureLayer = React.memo(function StaticArchitectureLayer({
-  page,
-  day,
-}: {
-  page: MapPage;
-  day: DayNumber;
-}) {
-  const [vx, vy, vw, vh] = page.viewBox;
-  return (
-    <g className="arch-layer">
-      <rect x={vx} y={vy} width={vw} height={vh} fill="#ffffff" />
-
-      <g>
-        {page.walls.map((w, idx) => (
-          <path
-            key={idx}
-            d={w.d}
-            fill={w.tone === "dark" ? "#1e293b" : "#cbd5e1"}
-            fillRule="evenodd"
-          />
-        ))}
-      </g>
-
-      {page.hallLabels.map((hl, i) => (
-        <g key={`hl-${i}`}>
-          <text x={hl.x} y={hl.y} fontSize={26} className="hall-label">
-            {hl.text}
-          </text>
-          <text x={hl.x} y={hl.y + 12} fontSize={8.5} className="hall-sub">
-            {hl.sub}
-          </text>
-        </g>
-      ))}
-
-      {page.blockLabels.map((bl, i) => (
-        <text
-          key={`bl-${i}`}
-          x={bl.x}
-          y={bl.y}
-          fontSize={bl.isWall ? 12 : 10.5}
-          className="block-label"
-        >
-          {bl.text}
-        </text>
-      ))}
-
-      {page.facilities.map((fc, i) => (
-        <text
-          key={`fc-${i}`}
-          x={fc.x}
-          y={fc.y}
-          fontSize={fc.type === "ev" ? 7.5 : 8}
-          className="facility-label"
-          transform={fc.vertical ? `rotate(-90 ${fc.x} ${fc.y})` : undefined}
-        >
-          {fc.label}
-        </text>
-      ))}
-
-      {page.notices.map((n, i) => {
-        const active = n.absentDay === day;
-        return (
-          <text
-            key={`nt-${i}`}
-            x={n.x}
-            y={n.y}
-            fontSize={6.8}
-            className={`map-notice ${active ? "is-active-day" : ""}`}
-            style={n.vertical ? { writingMode: "vertical-rl" } : undefined}
-          >
-            {n.text}
-          </text>
-        );
-      })}
-    </g>
-  );
-});
-
-const BoothsLayer = React.memo(function BoothsLayer({
-  page,
-  day,
-  entries,
-  selectedBoothId,
-}: {
-  page: MapPage;
-  day: DayNumber;
-  entries: DayEntries;
-  selectedBoothId: string | null;
-}) {
-  // Layer 1: plain unsaved booths; Layer 2: colored/saved booths on top; Layer 3: selection border on very top
-  const { plainBooths, highlightedBooths, selectedBooth } = useMemo(() => {
-    const plain: MapBooth[] = [];
-    const highlighted: MapBooth[] = [];
-    let selected: MapBooth | null = null;
-
-    for (const b of page.booths) {
-      if (b.id === selectedBoothId) selected = b;
-      const entry = entries[b.id];
-      const hasHighlight = Boolean(
-        entry &&
-        (entry.color ||
-          entry.circleName ||
-          entry.snsUrl ||
-          entry.customImage ||
-          entry.memo),
-      );
-      if (hasHighlight || b.id === selectedBoothId) {
-        highlighted.push(b);
-      } else {
-        plain.push(b);
-      }
-    }
-    return {
-      plainBooths: plain,
-      highlightedBooths: highlighted,
-      selectedBooth: selected,
-    };
-  }, [page.booths, entries, selectedBoothId]);
-
-  const renderBooth = (b: MapBooth) => {
-    const entry = entries[b.id];
-    const color: BoothStatus = entry?.color ?? null;
-    const isAbsent = b.absentDays.includes(day);
-    const isSelected = b.id === selectedBoothId;
-    const hasInfo = Boolean(
-      entry &&
-      (entry.circleName || entry.snsUrl || entry.customImage || entry.memo),
-    );
-
-    let fill = b.shaded ? "#e2e8f0" : "#ffffff";
-    let stroke = b.isWall ? "#64748b" : "#94a3b8";
-    let textFill = "#334155";
-    let strokeWidth = b.isWall ? 0.65 : 0.45;
-
-    if (color) {
-      const meta = PRIORITY_META[color];
-      fill = meta.fill;
-      stroke = meta.stroke;
-      textFill = meta.textOnFill;
-      strokeWidth = 0.85;
-    } else if (hasInfo) {
-      fill = "#e0e7ff";
-      stroke = "#4f46e5";
-      textFill = "#1e1b4b";
-      strokeWidth = 0.75;
-    }
-
-    if (isSelected) {
-      stroke = "#0f172a";
-      strokeWidth = 1.1;
-    }
-
-    const [cx, cy] = boothCenter(b);
-    const fsize = boothFontSize(b);
-
-    return (
-      <g
-        key={b.id}
-        data-booth-id={b.id}
-        opacity={isAbsent && !entry ? 0.35 : 1}
-      >
-        {b.poly ? (
-          <polygon
-            points={boothPolygonPoints(b)}
-            fill={fill}
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-            className="booth-shape"
-          />
-        ) : (
-          <rect
-            x={b.x}
-            y={b.y}
-            width={b.w}
-            height={b.h}
-            fill={fill}
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-            className="booth-shape"
-          />
-        )}
-
-        <text
-          x={cx}
-          y={cy + 0.2}
-          fontSize={fsize}
-          fill={textFill}
-          className="booth-num"
-        >
-          {b.number}
-        </text>
-
-        {hasInfo && !b.poly && (
-          <circle
-            cx={b.x + b.w - 1.7}
-            cy={b.y + 1.7}
-            r={1.15}
-            fill={color ? "#ffffff" : "#4f46e5"}
-            pointerEvents="none"
-          />
-        )}
-      </g>
-    );
-  };
-
-  return (
-    <g className="booths-layer">
-      <g className="booths-plain">{plainBooths.map(renderBooth)}</g>
-      <g className="booths-highlighted">{highlightedBooths.map(renderBooth)}</g>
-      {selectedBooth && (
-        <g className="selection-layer" pointerEvents="none">
-          {selectedBooth.poly ? (
-            <polygon
-              points={boothPolygonPoints(selectedBooth)}
-              fill="none"
-              stroke="#1d4ed8"
-              strokeWidth={2.2}
-              strokeLinejoin="round"
-            />
-          ) : (
-            <rect
-              x={selectedBooth.x - 1.4}
-              y={selectedBooth.y - 1.4}
-              width={selectedBooth.w + 2.8}
-              height={selectedBooth.h + 2.8}
-              rx={1.5}
-              fill="none"
-              stroke="#1d4ed8"
-              strokeWidth={1.7}
-            />
-          )}
-        </g>
-      )}
-    </g>
-  );
-});
-
-const RouteOverlayLayer = React.memo(function RouteOverlayLayer({
-  route,
-}: {
-  route: CalculatedRoute;
-}) {
-  const pathStrings = useMemo(
-    () =>
-      route.segments.map((seg) =>
-        seg
-          .map(
-            ([x, y], i) =>
-              `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`,
-          )
-          .join(" "),
-      ),
-    [route.segments],
-  );
-
-  return (
-    <g className="route-layer" pointerEvents="none">
-      {pathStrings.map((d, i) => (
-        <path
-          key={`bg-${i}`}
-          d={d}
-          fill="none"
-          stroke="rgba(255,255,255,0.92)"
-          strokeWidth={4.6}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ))}
-
-      {pathStrings.map((d, i) => (
-        <path
-          key={`fg-${i}`}
-          d={d}
-          fill="none"
-          stroke="#1d4ed8"
-          strokeWidth={2.2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ))}
-
-      {pathStrings.map((d, i) => (
-        <path
-          key={`flow-${i}`}
-          d={d}
-          fill="none"
-          stroke="#93c5fd"
-          strokeWidth={1.2}
-          strokeDasharray="4 8"
-          strokeLinecap="round"
-          className="route-path-flow"
-        />
-      ))}
-
-      {route.stops.map((stop) => {
-        const meta = stop.entry.color ? PRIORITY_META[stop.entry.color] : null;
-        const fill = meta?.fill ?? "#1d4ed8";
-        const textFill = meta?.textOnFill ?? "#ffffff";
-        const [ax, ay] = stop.anchor;
-        return (
-          <g key={stop.booth.id} transform={`translate(${ax}, ${ay - 6.5})`}>
-            <circle
-              cx={0}
-              cy={0}
-              r={5.4}
-              fill={fill}
-              stroke="#ffffff"
-              strokeWidth={1.5}
-            />
-            <text
-              x={0}
-              y={0.3}
-              fontSize={5.8}
-              fontWeight={700}
-              fill={textFill}
-              textAnchor="middle"
-              dominantBaseline="central"
-              style={{ fontVariantNumeric: "tabular-nums" }}
-            >
-              {stop.order}
-            </text>
-          </g>
-        );
-      })}
-    </g>
-  );
-});
-
 const CARD_W = 94;
 const CARD_H = 114;
 
@@ -441,40 +95,261 @@ export function FloorMapCanvas({
   onHideAllPreviews,
 }: FloorMapCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [vx, vy, vw, vh] = page.viewBox;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const zoomTextRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
 
-  const [viewport, setViewport] = useState<Viewport>({
-    x: 16,
-    y: 16,
-    scale: 1,
-  });
-  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({
-    w: 1000,
-    h: 700,
-  });
+  const cardElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const leaderBgElsRef = useRef<Map<string, SVGLineElement>>(new Map());
+  const leaderFgElsRef = useRef<Map<string, SVGLineElement>>(new Map());
+  const leaderDotElsRef = useRef<Map<string, SVGCircleElement>>(new Map());
+  const leadersSvgRef = useRef<SVGSVGElement | null>(null);
+
+  const [vx, vy, vw, vh] = page.viewBox;
+  const pageCache = useMemo(() => getPageCache(page), [page]);
+
+  const viewportRef = useRef<Viewport>({ x: 16, y: 16, scale: 1 });
+  const stageSizeRef = useRef<{ w: number; h: number }>({ w: 1000, h: 700 });
+  const hoveredBoothIdRef = useRef<string | null>(null);
+  const lastTooltipPosRef = useRef<{ x: number; y: number }>({ x: 16, y: 16 });
+  const rafIdRef = useRef<number | null>(null);
+
   const [isPanning, setIsPanning] = useState(false);
-  const [hovered, setHovered] = useState<{
-    booth: MapBooth;
-    clientX: number;
-    clientY: number;
-  } | null>(null);
+  const [hoveredBooth, setHoveredBooth] = useState<MapBooth | null>(null);
   const [lightboxItem, setLightboxItem] = useState<{
     booth: MapBooth;
     entry: BoothEntry;
     imageUrl: string;
   } | null>(null);
 
-  const boothById = useMemo(() => {
-    const map = new Map<string, MapBooth>();
-    for (const b of page.booths) map.set(b.id, b);
-    return map;
-  }, [page.booths]);
+  const pageImageItems = useMemo(() => {
+    const items: {
+      booth: MapBooth;
+      entry: BoothEntry;
+      imageUrl: string;
+      cx: number;
+      cy: number;
+    }[] = [];
+    for (const entry of Object.values(entries)) {
+      const imageUrl = entry.customImage || entry.snsThumbnailUrl;
+      if (!imageUrl) continue;
+      const idx = pageCache.indexById.get(entry.boothId);
+      if (idx === undefined) continue;
+      items.push({
+        booth: page.booths[idx],
+        entry,
+        imageUrl,
+        cx: pageCache.cx[idx],
+        cy: pageCache.cy[idx],
+      });
+    }
+    return items;
+  }, [entries, pageCache, page.booths]);
+
+  const visiblePreviewItems = useMemo(
+    () => pageImageItems.filter((it) => isPreviewVisible(it.booth.id)),
+    [pageImageItems, isPreviewVisible],
+  );
+
+  const renderStateRef = useRef({
+    page,
+    pageCache,
+    day,
+    entries,
+    selectedBoothId,
+    routeEnabled,
+    route,
+    visiblePreviewItems,
+  });
+  renderStateRef.current = {
+    page,
+    pageCache,
+    day,
+    entries,
+    selectedBoothId,
+    routeEnabled,
+    route,
+    visiblePreviewItems,
+  };
+
+  /** Reposition floating preview cards & leader lines directly via DOM transforms (0 React renders) */
+  const syncFloatingCardsDom = useCallback(() => {
+    const { visiblePreviewItems: items, page: p } = renderStateRef.current;
+    const [pvx, pvy] = p.viewBox;
+    const vp = viewportRef.current;
+    const { w: stageW, h: stageH } = stageSizeRef.current;
+
+    if (leadersSvgRef.current) {
+      leadersSvgRef.current.setAttribute("width", String(stageW));
+      leadersSvgRef.current.setAttribute("height", String(stageH));
+    }
+
+    if (items.length === 0) return;
+
+    const placed: { x: number; y: number }[] = [];
+    const padMargin = 8;
+    const overlaps = (x: number, y: number) =>
+      placed.some(
+        (q) => Math.abs(q.x - x) < CARD_W + 6 && Math.abs(q.y - y) < CARD_H + 6,
+      );
+
+    for (const item of items) {
+      const id = item.booth.id;
+      const cardEl = cardElsRef.current.get(id);
+      const bgLine = leaderBgElsRef.current.get(id);
+      const fgLine = leaderFgElsRef.current.get(id);
+      const dotEl = leaderDotElsRef.current.get(id);
+      if (!cardEl) continue;
+
+      const anchorX = vp.x + (item.cx - pvx) * vp.scale;
+      const anchorY = vp.y + (item.cy - pvy) * vp.scale;
+
+      if (
+        anchorX < -160 ||
+        anchorX > stageW + 160 ||
+        anchorY < -160 ||
+        anchorY > stageH + 160
+      ) {
+        cardEl.style.display = "none";
+        if (bgLine) bgLine.style.display = "none";
+        if (fgLine) fgLine.style.display = "none";
+        if (dotEl) dotEl.style.display = "none";
+        continue;
+      }
+
+      const candidates: [number, number][] = [
+        [anchorX + 16, anchorY - CARD_H - 14],
+        [anchorX - CARD_W - 16, anchorY - CARD_H - 14],
+        [anchorX + 16, anchorY + 14],
+        [anchorX - CARD_W - 16, anchorY + 14],
+        [anchorX - CARD_W / 2, anchorY - CARD_H - 22],
+        [anchorX + CARD_W + 24, anchorY - CARD_H / 2],
+        [anchorX - CARD_W * 2 - 24, anchorY - CARD_H / 2],
+      ];
+
+      let chosenX = candidates[0][0];
+      let chosenY = candidates[0][1];
+      for (const [cx, cy] of candidates) {
+        const clampedX = Math.max(
+          padMargin,
+          Math.min(stageW - CARD_W - padMargin, cx),
+        );
+        const clampedY = Math.max(58, Math.min(stageH - CARD_H - 48, cy));
+        if (!overlaps(clampedX, clampedY)) {
+          chosenX = clampedX;
+          chosenY = clampedY;
+          break;
+        }
+      }
+
+      const finalX = Math.max(
+        padMargin,
+        Math.min(stageW - CARD_W - padMargin, chosenX),
+      );
+      const finalY = Math.max(58, Math.min(stageH - CARD_H - 48, chosenY));
+      placed.push({ x: finalX, y: finalY });
+
+      cardEl.style.display = "";
+      cardEl.style.transform = `translate3d(${finalX}px, ${finalY}px, 0)`;
+
+      const cardCx = finalX + CARD_W / 2;
+      const cardCy = finalY + CARD_H / 2;
+      if (bgLine) {
+        bgLine.style.display = "";
+        bgLine.setAttribute("x1", String(anchorX));
+        bgLine.setAttribute("y1", String(anchorY));
+        bgLine.setAttribute("x2", String(cardCx));
+        bgLine.setAttribute("y2", String(cardCy));
+      }
+      if (fgLine) {
+        fgLine.style.display = "";
+        fgLine.setAttribute("x1", String(anchorX));
+        fgLine.setAttribute("y1", String(anchorY));
+        fgLine.setAttribute("x2", String(cardCx));
+        fgLine.setAttribute("y2", String(cardCy));
+      }
+      if (dotEl) {
+        dotEl.style.display = "";
+        dotEl.setAttribute("cx", String(anchorX));
+        dotEl.setAttribute("cy", String(anchorY));
+      }
+    }
+  }, []);
+
+  const drawNow = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const { w: stageW, h: stageH } = stageSizeRef.current;
+    const {
+      page: p,
+      pageCache: cache,
+      day: curDay,
+      entries: curEntries,
+      selectedBoothId: curSelected,
+      routeEnabled: isRouteOn,
+      route: curRoute,
+    } = renderStateRef.current;
+    const vp = viewportRef.current;
+
+    if (zoomTextRef.current) {
+      zoomTextRef.current.textContent = `${Math.round(vp.scale * 100)}%`;
+    }
+
+    drawFloorMap({
+      canvas,
+      stageW,
+      stageH,
+      page: p,
+      cache,
+      day: curDay,
+      entries: curEntries,
+      selectedBoothId: curSelected,
+      hoveredBoothId: hoveredBoothIdRef.current,
+      viewportX: vp.x,
+      viewportY: vp.y,
+      scale: vp.scale,
+      routeEnabled: isRouteOn,
+      route: curRoute,
+    });
+
+    syncFloatingCardsDom();
+  }, [syncFloatingCardsDom]);
+
+  const scheduleDraw = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      drawNow();
+    });
+  }, [drawNow]);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null)
+        window.cancelAnimationFrame(rafIdRef.current);
+    };
+  }, []);
+
+  // Re-bake static canvas once web fonts finish loading so Noto Sans JP & Inter render crisply
+  useEffect(() => {
+    if (typeof document === "undefined" || !document.fonts?.ready) return;
+    let active = true;
+    void document.fonts.ready.then(() => {
+      if (!active) return;
+      clearStaticSheetCaches(renderStateRef.current.page);
+      scheduleDraw();
+    });
+    return () => {
+      active = false;
+    };
+  }, [page, scheduleDraw]);
 
   const computeFitViewport = useCallback((): Viewport => {
     const el = stageRef.current;
     if (!el) return { x: 16, y: 16, scale: 1 };
     const rect = el.getBoundingClientRect();
-    setStageSize({ w: rect.width, h: rect.height });
+    stageSizeRef.current = { w: rect.width, h: rect.height };
     const padX = 24;
     const padTop = 64;
     const padBottom = 52;
@@ -487,51 +362,74 @@ export function FloorMapCanvas({
   }, [vw, vh]);
 
   useEffect(() => {
-    setViewport(computeFitViewport());
-  }, [page.id, computeFitViewport]);
+    viewportRef.current = computeFitViewport();
+    hoveredBoothIdRef.current = null;
+    setHoveredBooth(null);
+    scheduleDraw();
+  }, [page.id, computeFitViewport, scheduleDraw]);
 
   useEffect(() => {
-    const onResize = () => {
-      const el = stageRef.current;
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        setStageSize({ w: rect.width, h: rect.height });
+    scheduleDraw();
+  }, [
+    page,
+    day,
+    entries,
+    selectedBoothId,
+    routeEnabled,
+    route,
+    visiblePreviewItems,
+    scheduleDraw,
+  ]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const handleResize = () => {
+      const rect = el.getBoundingClientRect();
+      const prevFit = Math.min(
+        Math.max(120, stageSizeRef.current.w - 48) / vw,
+        Math.max(120, stageSizeRef.current.h - 116) / vh,
+      );
+      stageSizeRef.current = { w: rect.width, h: rect.height };
+      if (viewportRef.current.scale <= prevFit * 1.06) {
+        viewportRef.current = computeFitViewport();
       }
-      setViewport((prev) => {
-        const fit = computeFitViewport();
-        return prev.scale <= fit.scale * 1.05 ? fit : prev;
-      });
+      scheduleDraw();
     };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [computeFitViewport]);
+
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(handleResize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [computeFitViewport, scheduleDraw, vw, vh]);
 
   const lastHandledFocusNonceRef = useRef<number>(-1);
-
   useEffect(() => {
     if (!focusRequest) return;
     if (focusRequest.nonce === lastHandledFocusNonceRef.current) return;
-    const b = boothById.get(focusRequest.boothId);
+    const idx = pageCache.indexById.get(focusRequest.boothId);
     const el = stageRef.current;
-    if (!b || !el) return;
+    if (idx === undefined || !el) return;
     lastHandledFocusNonceRef.current = focusRequest.nonce;
     const rect = el.getBoundingClientRect();
-    const [cx, cy] = boothCenter(b);
+    stageSizeRef.current = { w: rect.width, h: rect.height };
     const targetScale = Math.max(
-      viewport.scale,
+      viewportRef.current.scale,
       Math.min(3.6, Math.max(2.2, (rect.width / vw) * 2.5)),
     );
-    const localX = cx - vx;
-    const localY = cy - vy;
-    setViewport({
+    const localX = pageCache.cx[idx] - vx;
+    const localY = pageCache.cy[idx] - vy;
+    viewportRef.current = {
       scale: targetScale,
       x: rect.width / 2 - localX * targetScale,
       y: rect.height / 2 - localY * targetScale,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusRequest?.nonce, focusRequest?.boothId, boothById, vx, vy, vw]);
+    };
+    scheduleDraw();
+  }, [focusRequest, pageCache, vx, vy, vw, scheduleDraw]);
 
-  // Close lightbox on Escape
   useEffect(() => {
     if (!lightboxItem) return;
     const onKey = (e: KeyboardEvent) => {
@@ -569,6 +467,20 @@ export function FloorMapCanvas({
     origY: number;
   } | null>(null);
 
+  const clientToWorld = useCallback(
+    (clientX: number, clientY: number): [number, number] => {
+      const el = stageRef.current;
+      if (!el) return [0, 0];
+      const rect = el.getBoundingClientRect();
+      const vp = viewportRef.current;
+      return [
+        (clientX - rect.left - vp.x) / vp.scale + vx,
+        (clientY - rect.top - vp.y) / vp.scale + vy,
+      ];
+    },
+    [vx, vy],
+  );
+
   const zoomAt = useCallback(
     (clientX: number, clientY: number, factor: number) => {
       const el = stageRef.current;
@@ -576,17 +488,17 @@ export function FloorMapCanvas({
       const rect = el.getBoundingClientRect();
       const px = clientX - rect.left;
       const py = clientY - rect.top;
-      setViewport((prev) => {
-        const nextScale = Math.max(0.35, Math.min(8, prev.scale * factor));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: px - (px - prev.x) * ratio,
-          y: py - (py - prev.y) * ratio,
-        };
-      });
+      const prev = viewportRef.current;
+      const nextScale = Math.max(0.35, Math.min(8, prev.scale * factor));
+      const ratio = nextScale / prev.scale;
+      viewportRef.current = {
+        scale: nextScale,
+        x: px - (px - prev.x) * ratio,
+        y: py - (py - prev.y) * ratio,
+      };
+      scheduleDraw();
     },
-    [],
+    [scheduleDraw],
   );
 
   useEffect(() => {
@@ -638,25 +550,27 @@ export function FloorMapCanvas({
       const pts = [...pointersRef.current.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const rect = stageRef.current!.getBoundingClientRect();
+      const vp = viewportRef.current;
       pinchRef.current = {
         dist: Math.max(1, dist),
-        scale: viewport.scale,
+        scale: vp.scale,
         midX: (pts[0].x + pts[1].x) / 2 - rect.left,
         midY: (pts[0].y + pts[1].y) / 2 - rect.top,
-        origX: viewport.x,
-        origY: viewport.y,
+        origX: vp.x,
+        origY: vp.y,
       };
       dragRef.current.active = false;
       return;
     }
 
+    const vp = viewportRef.current;
     dragRef.current = {
       active: true,
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      origX: viewport.x,
-      origY: viewport.y,
+      origX: vp.x,
+      origY: vp.y,
       moved: false,
     };
   };
@@ -675,43 +589,63 @@ export function FloorMapCanvas({
         Math.min(8, pinch.scale * (dist / pinch.dist)),
       );
       const ratio = nextScale / pinch.scale;
-      setViewport({
+      viewportRef.current = {
         scale: nextScale,
         x: pinch.midX - (pinch.midX - pinch.origX) * ratio,
         y: pinch.midY - (pinch.midY - pinch.origY) * ratio,
-      });
+      };
+      scheduleDraw();
       return;
     }
 
     if (dragRef.current.active && dragRef.current.pointerId === e.pointerId) {
       const dx = e.clientX - dragRef.current.startX;
       const dy = e.clientY - dragRef.current.startY;
-      if (Math.hypot(dx, dy) > 4) {
+      if (!dragRef.current.moved && Math.hypot(dx, dy) > 4) {
         dragRef.current.moved = true;
         setIsPanning(true);
-        setHovered(null);
+        if (hoveredBoothIdRef.current !== null) {
+          hoveredBoothIdRef.current = null;
+          setHoveredBooth(null);
+        }
       }
       if (dragRef.current.moved) {
-        setViewport((prev) => ({
-          ...prev,
+        viewportRef.current = {
+          scale: viewportRef.current.scale,
           x: dragRef.current.origX + dx,
           y: dragRef.current.origY + dy,
-        }));
+        };
+        scheduleDraw();
       }
       return;
     }
 
     if (e.pointerType === "mouse") {
-      const target = (e.target as Element | null)?.closest?.("[data-booth-id]");
-      const id = target?.getAttribute("data-booth-id");
-      if (id) {
-        const b = boothById.get(id);
-        if (b) {
-          setHovered({ booth: b, clientX: e.clientX, clientY: e.clientY });
-          return;
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY);
+      const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
+      const nextId = hit?.id ?? null;
+
+      if (hit && stageRef.current) {
+        const rect = stageRef.current.getBoundingClientRect();
+        const tx = Math.min(
+          rect.width - 252,
+          Math.max(12, e.clientX - rect.left + 14),
+        );
+        const ty = Math.min(
+          rect.height - 96,
+          Math.max(12, e.clientY - rect.top + 14),
+        );
+        lastTooltipPosRef.current = { x: tx, y: ty };
+        if (tooltipRef.current) {
+          tooltipRef.current.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
         }
       }
-      if (hovered) setHovered(null);
+
+      if (nextId !== hoveredBoothIdRef.current) {
+        hoveredBoothIdRef.current = nextId;
+        setHoveredBooth(hit);
+        scheduleDraw();
+      }
     }
   };
 
@@ -727,134 +661,19 @@ export function FloorMapCanvas({
       setIsPanning(false);
 
       if (!wasDrag) {
-        const target = (e.target as Element | null)?.closest?.(
-          "[data-booth-id]",
-        );
-        const id = target?.getAttribute("data-booth-id");
-        if (id) {
-          const b = boothById.get(id);
-          if (b) onBoothClick(b);
-        }
+        const [wx, wy] = clientToWorld(e.clientX, e.clientY);
+        const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
+        if (hit) onBoothClick(hit);
       }
     }
   };
 
-  // Floating image previews on this hall sheet
-  const pageImageItems = useMemo(() => {
-    const items: {
-      booth: MapBooth;
-      entry: BoothEntry;
-      imageUrl: string;
-      center: [number, number];
-    }[] = [];
-    for (const entry of Object.values(entries)) {
-      const imageUrl = entry.customImage || entry.snsThumbnailUrl;
-      if (!imageUrl) continue;
-      const booth = boothById.get(entry.boothId);
-      if (!booth) continue;
-      items.push({ booth, entry, imageUrl, center: boothCenter(booth) });
-    }
-    return items;
-  }, [entries, boothById]);
-
-  const visibleFloatingCards = useMemo(() => {
-    const placed: {
-      booth: MapBooth;
-      entry: BoothEntry;
-      imageUrl: string;
-      anchorX: number;
-      anchorY: number;
-      cardX: number;
-      cardY: number;
-    }[] = [];
-
-    const padMargin = 8;
-    const overlaps = (x: number, y: number) =>
-      placed.some(
-        (p) =>
-          Math.abs(p.cardX - x) < CARD_W + 6 &&
-          Math.abs(p.cardY - y) < CARD_H + 6,
-      );
-
-    for (const item of pageImageItems) {
-      if (!isPreviewVisible(item.booth.id)) continue;
-      const anchorX = viewport.x + (item.center[0] - vx) * viewport.scale;
-      const anchorY = viewport.y + (item.center[1] - vy) * viewport.scale;
-
-      // Skip cards completely far off-screen for smooth panning performance
-      if (
-        anchorX < -160 ||
-        anchorX > stageSize.w + 160 ||
-        anchorY < -160 ||
-        anchorY > stageSize.h + 160
-      ) {
-        continue;
-      }
-
-      // Candidate offsets around the booth (above-right, above-left, below-right, below-left, further out)
-      const candidates: [number, number][] = [
-        [anchorX + 16, anchorY - CARD_H - 14],
-        [anchorX - CARD_W - 16, anchorY - CARD_H - 14],
-        [anchorX + 16, anchorY + 14],
-        [anchorX - CARD_W - 16, anchorY + 14],
-        [anchorX - CARD_W / 2, anchorY - CARD_H - 22],
-        [anchorX + CARD_W + 24, anchorY - CARD_H / 2],
-        [anchorX - CARD_W * 2 - 24, anchorY - CARD_H / 2],
-      ];
-
-      let chosenX = candidates[0][0];
-      let chosenY = candidates[0][1];
-      for (const [cx, cy] of candidates) {
-        const clampedX = Math.max(
-          padMargin,
-          Math.min(stageSize.w - CARD_W - padMargin, cx),
-        );
-        const clampedY = Math.max(58, Math.min(stageSize.h - CARD_H - 48, cy));
-        if (!overlaps(clampedX, clampedY)) {
-          chosenX = clampedX;
-          chosenY = clampedY;
-          break;
-        }
-      }
-
-      placed.push({
-        booth: item.booth,
-        entry: item.entry,
-        imageUrl: item.imageUrl,
-        anchorX,
-        anchorY,
-        cardX: Math.max(
-          padMargin,
-          Math.min(stageSize.w - CARD_W - padMargin, chosenX),
-        ),
-        cardY: Math.max(58, Math.min(stageSize.h - CARD_H - 48, chosenY)),
-      });
-    }
-    return placed;
-  }, [pageImageItems, isPreviewVisible, viewport, vx, vy, stageSize]);
-
-  const visibleCount = pageImageItems.filter((it) =>
-    isPreviewVisible(it.booth.id),
-  ).length;
-  const hoveredEntry = hovered ? entries[hovered.booth.id] : undefined;
+  const hoveredEntry = hoveredBooth ? entries[hoveredBooth.id] : undefined;
   const hoveredThumb =
     hoveredEntry?.customImage || hoveredEntry?.snsThumbnailUrl || "";
-
-  const stageRect = stageRef.current?.getBoundingClientRect();
-  const tooltipLeft =
-    hovered && stageRect
-      ? Math.min(
-          stageRect.width - 252,
-          Math.max(12, hovered.clientX - stageRect.left + 14),
-        )
-      : 0;
-  const tooltipTop =
-    hovered && stageRect
-      ? Math.min(
-          stageRect.height - 96,
-          Math.max(12, hovered.clientY - stageRect.top + 14),
-        )
-      : 0;
+  const showTooltip = Boolean(
+    hoveredBooth && !(hoveredThumb && isPreviewVisible(hoveredBooth.id)),
+  );
 
   return (
     <div
@@ -865,7 +684,11 @@ export function FloorMapCanvas({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onPointerLeave={(e) => {
-        setHovered(null);
+        if (hoveredBoothIdRef.current !== null) {
+          hoveredBoothIdRef.current = null;
+          setHoveredBooth(null);
+          scheduleDraw();
+        }
         pointersRef.current.delete(e.pointerId);
         if (pointersRef.current.size < 2) {
           pinchRef.current = null;
@@ -922,7 +745,6 @@ export function FloorMapCanvas({
         </div>
 
         <div className="map-float-group">
-          {/* Floating Image Previews Show All / Hide All Control */}
           <div
             className="tool-bar"
             role="group"
@@ -930,7 +752,7 @@ export function FloorMapCanvas({
           >
             <button
               type="button"
-              className={`paint-btn ${visibleCount > 0 && visibleCount === pageImageItems.length ? "is-active" : ""}`}
+              className={`paint-btn ${visiblePreviewItems.length > 0 && visiblePreviewItems.length === pageImageItems.length ? "is-active" : ""}`}
               onClick={onShowAllPreviews}
               title="このホールの画像プレビューをすべて表示"
             >
@@ -938,13 +760,13 @@ export function FloorMapCanvas({
               <span>画像 全表示</span>
               {pageImageItems.length > 0 && (
                 <span className="tabular">
-                  ({visibleCount}/{pageImageItems.length})
+                  ({visiblePreviewItems.length}/{pageImageItems.length})
                 </span>
               )}
             </button>
             <button
               type="button"
-              className={`paint-btn ${visibleCount === 0 && pageImageItems.length > 0 ? "is-active" : ""}`}
+              className={`paint-btn ${visiblePreviewItems.length === 0 && pageImageItems.length > 0 ? "is-active" : ""}`}
               onClick={onHideAllPreviews}
               title="画像プレビューをすべて非表示"
             >
@@ -953,7 +775,6 @@ export function FloorMapCanvas({
             </button>
           </div>
 
-          {/* Walkable Shortest Route Control */}
           <div className="route-bar">
             <div className="route-bar-row">
               <button
@@ -1050,76 +871,49 @@ export function FloorMapCanvas({
         </div>
       </div>
 
-      {/* True-vector SVG Floor Map (crisp at every zoom level up to 800%) */}
-      <svg
+      {/* Hybrid HiDPI 2D Canvas Floor Map */}
+      <canvas
+        ref={canvasRef}
         className="map-sheet-canvas"
-        width="100%"
-        height="100%"
         role="img"
         aria-label={`C109 ${page.name} フロアマップ`}
-      >
-        <g
-          transform={`translate(${viewport.x - vx * viewport.scale}, ${viewport.y - vy * viewport.scale}) scale(${viewport.scale})`}
-        >
-          <rect
-            x={vx}
-            y={vy}
-            width={vw}
-            height={vh}
-            rx={4}
-            fill="#ffffff"
-            stroke="#cbd5e1"
-            strokeWidth={0.8}
-          />
-          <StaticArchitectureLayer page={page} day={day} />
-          <BoothsLayer
-            page={page}
-            day={day}
-            entries={entries}
-            selectedBoothId={selectedBoothId}
-          />
-          {routeEnabled && route && <RouteOverlayLayer route={route} />}
-        </g>
-      </svg>
+      />
 
-      {/* Screen-Space Floating Image Preview Cards & Leader Lines */}
-      {visibleFloatingCards.length > 0 && (
+      {/* Screen-Space Floating Image Preview Cards */}
+      {visiblePreviewItems.length > 0 && (
         <div
           className="floating-previews-layer"
           aria-label="ブース画像プレビュー一覧"
         >
-          <svg
-            className="floating-leaders-svg"
-            width={stageSize.w}
-            height={stageSize.h}
-          >
-            {visibleFloatingCards.map((c) => {
-              const borderCol = c.entry.color
-                ? PRIORITY_META[c.entry.color].fill
+          <svg ref={leadersSvgRef} className="floating-leaders-svg">
+            {visiblePreviewItems.map((item) => {
+              const id = item.booth.id;
+              const borderCol = item.entry.color
+                ? PRIORITY_META[item.entry.color].fill
                 : "#4f46e5";
-              const cardCx = c.cardX + CARD_W / 2;
-              const cardCy = c.cardY + CARD_H / 2;
               return (
-                <g key={`lead-${c.booth.id}`}>
+                <g key={`lead-${id}`}>
                   <line
-                    x1={c.anchorX}
-                    y1={c.anchorY}
-                    x2={cardCx}
-                    y2={cardCy}
+                    ref={(el) => {
+                      if (el) leaderBgElsRef.current.set(id, el);
+                      else leaderBgElsRef.current.delete(id);
+                    }}
                     stroke="#ffffff"
                     strokeWidth={3.2}
                   />
                   <line
-                    x1={c.anchorX}
-                    y1={c.anchorY}
-                    x2={cardCx}
-                    y2={cardCy}
+                    ref={(el) => {
+                      if (el) leaderFgElsRef.current.set(id, el);
+                      else leaderFgElsRef.current.delete(id);
+                    }}
                     stroke={borderCol}
                     strokeWidth={1.6}
                   />
                   <circle
-                    cx={c.anchorX}
-                    cy={c.anchorY}
+                    ref={(el) => {
+                      if (el) leaderDotElsRef.current.set(id, el);
+                      else leaderDotElsRef.current.delete(id);
+                    }}
                     r={3.5}
                     fill={borderCol}
                     stroke="#ffffff"
@@ -1130,40 +924,41 @@ export function FloorMapCanvas({
             })}
           </svg>
 
-          {visibleFloatingCards.map((c) => {
-            const borderCol = c.entry.color
-              ? PRIORITY_META[c.entry.color].fill
+          {visiblePreviewItems.map((item) => {
+            const id = item.booth.id;
+            const borderCol = item.entry.color
+              ? PRIORITY_META[item.entry.color].fill
               : "#4f46e5";
             return (
               <div
-                key={`card-${c.booth.id}`}
-                className={`floating-preview-card ${selectedBoothId === c.booth.id ? "is-selected" : ""}`}
-                style={{
-                  left: c.cardX,
-                  top: c.cardY,
-                  borderTopColor: borderCol,
+                key={`card-${id}`}
+                ref={(el) => {
+                  if (el) cardElsRef.current.set(id, el);
+                  else cardElsRef.current.delete(id);
                 }}
+                className={`floating-preview-card ${selectedBoothId === id ? "is-selected" : ""}`}
+                style={{ borderTopColor: borderCol }}
               >
                 <div className="floating-preview-head">
                   <button
                     type="button"
                     className="floating-preview-code"
-                    onClick={() => onRouteStopClick(c.booth)}
-                    title={`${c.booth.displayId} を編集`}
+                    onClick={() => onRouteStopClick(item.booth)}
+                    title={`${item.booth.displayId} を編集`}
                   >
-                    {c.booth.displayId}
-                    {c.entry.spaceSide}
+                    {item.booth.displayId}
+                    {item.entry.spaceSide}
                   </button>
                   <button
                     type="button"
                     className="floating-preview-icon"
-                    aria-label={`${c.booth.displayId} の画像を拡大`}
+                    aria-label={`${item.booth.displayId} の画像を拡大`}
                     title="画像を拡大表示"
                     onClick={() =>
                       setLightboxItem({
-                        booth: c.booth,
-                        entry: c.entry,
-                        imageUrl: c.imageUrl,
+                        booth: item.booth,
+                        entry: item.entry,
+                        imageUrl: item.imageUrl,
                       })
                     }
                   >
@@ -1172,9 +967,9 @@ export function FloorMapCanvas({
                   <button
                     type="button"
                     className="floating-preview-icon"
-                    aria-label={`${c.booth.displayId} のプレビュー窓を隠す`}
+                    aria-label={`${item.booth.displayId} のプレビュー窓を隠す`}
                     title="この窓を非表示"
-                    onClick={() => onToggleBoothPreview(c.booth.id)}
+                    onClick={() => onToggleBoothPreview(id)}
                   >
                     <X size={12} />
                   </button>
@@ -1182,18 +977,18 @@ export function FloorMapCanvas({
                 <button
                   type="button"
                   className="floating-preview-img-btn"
-                  onClick={() => onRouteStopClick(c.booth)}
-                  title={c.entry.circleName || c.booth.displayId}
+                  onClick={() => onRouteStopClick(item.booth)}
+                  title={item.entry.circleName || item.booth.displayId}
                 >
                   <img
-                    src={c.imageUrl}
-                    alt={c.entry.circleName || c.booth.displayId}
+                    src={item.imageUrl}
+                    alt={item.entry.circleName || item.booth.displayId}
                     className="floating-preview-img"
                     loading="lazy"
                   />
                 </button>
                 <div className="floating-preview-name">
-                  {c.entry.circleName || c.booth.hall}
+                  {item.entry.circleName || item.booth.hall}
                 </div>
               </div>
             );
@@ -1201,11 +996,14 @@ export function FloorMapCanvas({
         </div>
       )}
 
-      {/* Hover Preview Popover (hidden when booth already shows a floating card) */}
-      {hovered && !(hoveredThumb && isPreviewVisible(hovered.booth.id)) && (
+      {/* Hover Tooltip */}
+      {showTooltip && hoveredBooth && (
         <div
+          ref={tooltipRef}
           className="map-tooltip"
-          style={{ left: tooltipLeft, top: tooltipTop }}
+          style={{
+            transform: `translate3d(${lastTooltipPosRef.current.x}px, ${lastTooltipPosRef.current.y}px, 0)`,
+          }}
         >
           {hoveredThumb && (
             <img src={hoveredThumb} alt="" className="map-tooltip-thumb" />
@@ -1219,7 +1017,7 @@ export function FloorMapCanvas({
                 />
               )}
               <span className="tabular">
-                {hovered.booth.displayId}
+                {hoveredBooth.displayId}
                 {hoveredEntry?.spaceSide ?? ""}
               </span>
               <span
@@ -1229,8 +1027,8 @@ export function FloorMapCanvas({
                   fontWeight: 500,
                 }}
               >
-                {hovered.booth.hall}
-                {hovered.booth.isWall ? " 壁" : ""}
+                {hoveredBooth.hall}
+                {hoveredBooth.isWall ? " 壁" : ""}
               </span>
             </div>
             <div className="map-tooltip-circle">
@@ -1357,11 +1155,16 @@ export function FloorMapCanvas({
             type="button"
             className="zoom-btn"
             aria-label="全体表示にリセット"
-            onClick={() => setViewport(computeFitViewport())}
+            onClick={() => {
+              viewportRef.current = computeFitViewport();
+              scheduleDraw();
+            }}
             title="全体表示に戻す"
           >
             <RotateCcw size={13} style={{ marginRight: 4 }} />
-            {Math.round(viewport.scale * 100)}%
+            <span ref={zoomTextRef} className="tabular">
+              100%
+            </span>
           </button>
           <button
             type="button"
