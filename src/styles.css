@@ -301,6 +301,22 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
+.topbar-add-btn {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.topbar-add-btn:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.checklist-add-btn {
+  height: 30px;
+  padding: 0 9px;
+}
+
 .mobile-day-select,
 .mobile-search-btn,
 .mobile-bottom-dock,
@@ -1627,7 +1643,8 @@ select:focus-visible {
 
   .brand-sub,
   .desktop-day-tabs,
-  .topbar-btn-label {
+  .topbar-btn-label,
+  .topbar-add-btn {
     display: none;
   }
 
@@ -1830,8 +1847,8 @@ select:focus-visible {
   .mobile-dock-bar {
     pointer-events: auto;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 2px;
     padding: 4px;
     background: rgba(255, 255, 255, 0.96);
     border: 1px solid var(--border);
@@ -1843,16 +1860,17 @@ select:focus-visible {
   .dock-btn {
     border: none;
     background: transparent;
-    min-height: 40px;
-    padding: 4px 6px;
+    min-height: 46px;
+    padding: 4px 2px;
     border-radius: 8px;
-    font-size: 0.78rem;
+    font-size: 0.7rem;
     font-weight: 600;
     color: var(--ink-secondary);
     display: inline-flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 2px;
     white-space: nowrap;
     cursor: pointer;
     transition:
@@ -2210,4 +2228,114 @@ select:focus-visible {
   color: var(--ink);
   white-space: pre-wrap;
   line-height: 1.5;
+}
+
+.lightbox-status-bar {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  padding: 10px 14px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.lightbox-status-pill {
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 140ms var(--ease),
+    background-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+.lightbox-status-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.lightbox-status-pill.is-active {
+  border-width: 2px;
+}
+
+@media (max-width: 767px) {
+  .lightbox-status-bar {
+    grid-template-columns: repeat(3, 1fr);
+    padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+
+  .lightbox-status-pill {
+    height: 38px;
+    font-size: 0.8125rem;
+  }
+}
+
+/* Quick Add Modal */
+.quick-add-body {
+  gap: 14px;
+}
+
+.quick-space-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-space-picker-row .select-input {
+  min-width: 118px;
+  height: 36px;
+}
+
+.quick-num-input {
+  width: 112px;
+  flex: 0 0 auto;
+  height: 36px;
+}
+
+.quick-match-pill {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: var(--text-sm);
+}
+
+.quick-load-existing-btn {
+  margin-left: auto;
+  border: 1px solid #6ee7b7;
+  background: #ffffff;
+  color: #047857;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.quick-load-existing-btn:hover {
+  background: #d1fae5;
+}
+
+.quick-add-footer {
+  justify-content: flex-end;
+  gap: 8px;
 }

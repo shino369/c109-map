@@ -17,6 +17,7 @@ import {
   Route as RouteIcon,
   X,
 } from "lucide-react";
+import { isPreviewEligibleColor } from "../lib/eventHelpers";
 import {
   clearStaticSheetCaches,
   drawFloorMap,
@@ -48,6 +49,7 @@ interface FloorMapCanvasProps {
   paintBrush: PaintBrush;
   onPaintBrushChange: (brush: PaintBrush) => void;
   onBoothClick: (booth: MapBooth) => void;
+  onOpenDetail: (booth: MapBooth) => void;
   onRouteStopClick: (booth: MapBooth) => void;
   onEditBooth: (booth: MapBooth) => void;
   onOpenLightbox: (item: {
@@ -55,6 +57,7 @@ interface FloorMapCanvasProps {
     entry: BoothEntry;
     imageUrl: string;
   }) => void;
+  onOpenQuickAdd: () => void;
   isFullscreen: boolean;
   onExitFullscreen: () => void;
   routeEnabled: boolean;
@@ -120,9 +123,11 @@ export function FloorMapCanvas({
   paintBrush,
   onPaintBrushChange,
   onBoothClick,
+  onOpenDetail,
   onRouteStopClick,
   onEditBooth,
   onOpenLightbox,
+  onOpenQuickAdd,
   isFullscreen,
   onExitFullscreen,
   routeEnabled,
@@ -175,6 +180,7 @@ export function FloorMapCanvas({
       cy: number;
     }[] = [];
     for (const entry of Object.values(entries)) {
+      if (!isPreviewEligibleColor(entry.color)) continue;
       const imageUrl = entry.customImage || entry.snsThumbnailUrl;
       if (!imageUrl) continue;
       const idx = pageCache.indexById.get(entry.boothId);
@@ -668,7 +674,7 @@ export function FloorMapCanvas({
       longPressed: false,
     };
 
-    // Long-press on an already-filled booth opens preview instead of the editor form
+    // Long-press on an already-filled booth opens the detail/input editor
     const [wx, wy] = clientToWorld(e.clientX, e.clientY);
     const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
     if (hit) {
@@ -693,12 +699,7 @@ export function FloorMapCanvas({
             navigator.vibrate(12);
           }
           suppressNextGhostClick();
-          onOpenLightbox({
-            booth: hit,
-            entry: latestEntry,
-            imageUrl:
-              latestEntry.customImage || latestEntry.snsThumbnailUrl || "",
-          });
+          onOpenDetail(hit);
         }, LONG_PRESS_MS);
       }
     }
@@ -805,7 +806,20 @@ export function FloorMapCanvas({
           const hit = hitTestBooth(pageCache.spatialIndex, wx, wy);
           if (hit) {
             suppressNextGhostClick();
-            onBoothClick(hit);
+            const existingEntry = renderStateRef.current.entries[hit.id];
+            if (paintBrush === "select" && existingEntry) {
+              // Short press on an already-filled booth opens the preview modal
+              onOpenLightbox({
+                booth: hit,
+                entry: existingEntry,
+                imageUrl:
+                  existingEntry.customImage ||
+                  existingEntry.snsThumbnailUrl ||
+                  "",
+              });
+            } else {
+              onBoothClick(hit);
+            }
           }
         }
       }
@@ -816,7 +830,12 @@ export function FloorMapCanvas({
   const hoveredThumb =
     hoveredEntry?.customImage || hoveredEntry?.snsThumbnailUrl || "";
   const showTooltip = Boolean(
-    hoveredBooth && !(hoveredThumb && isPreviewVisible(hoveredBooth.id)),
+    hoveredBooth &&
+    !(
+      hoveredThumb &&
+      isPreviewEligibleColor(hoveredEntry?.color ?? null) &&
+      isPreviewVisible(hoveredBooth.id)
+    ),
   );
 
   return (
@@ -1512,6 +1531,16 @@ export function FloorMapCanvas({
         )}
 
         <div className="mobile-dock-bar">
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={onOpenQuickAdd}
+            aria-label="スペース番号で登録"
+          >
+            <Plus size={17} />
+            <span>登録</span>
+          </button>
+
           <button
             type="button"
             className={`dock-btn ${mobilePaintOpen || paintBrush !== "select" ? "is-active" : ""}`}

@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { isPreviewEligibleColor } from "../lib/eventHelpers";
 import { isShutterMaeBooth } from "../lib/shutterBooths";
 import {
   isSafeHttpUrl,
@@ -701,7 +702,7 @@ export function BoothEditor({
                 サムネ解除
               </button>
             )}
-            {activePreview && (
+            {activePreview && isPreviewEligibleColor(color) && (
               <button
                 type="button"
                 className="subtle-btn"

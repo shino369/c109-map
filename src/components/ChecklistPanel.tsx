@@ -6,12 +6,14 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Plus,
   Share2,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { compareEntriesByPriority } from "../lib/boothSearch";
+import { isPreviewEligibleColor } from "../lib/eventHelpers";
 import { isSafeHttpUrl } from "../lib/snsThumbnail";
 import {
   PRIORITY_LIST,
@@ -36,6 +38,7 @@ interface ChecklistPanelProps {
   onSelectBooth: (booth: MapBooth) => void;
   onQuickStatus: (boothId: string, target: "green" | "grey") => void;
   onDelete: (boothId: string) => void;
+  onOpenQuickAdd: () => void;
   onOpenTransfer: () => void;
   onExportJson: () => void;
   onImportJson: (raw: string) => void;
@@ -58,6 +61,7 @@ export function ChecklistPanel({
   onSelectBooth,
   onQuickStatus,
   onDelete,
+  onOpenQuickAdd,
   onOpenTransfer,
   onExportJson,
   onImportJson,
@@ -141,14 +145,25 @@ export function ChecklistPanel({
             </span>
           </h2>
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onClosePanel}
-          aria-label="パネルを閉じる"
-        >
-          <X size={17} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            className="subtle-btn checklist-add-btn"
+            onClick={onOpenQuickAdd}
+            title="スペース番号を指定して追加"
+          >
+            <Plus size={14} />
+            追加
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClosePanel}
+            aria-label="パネルを閉じる"
+          >
+            <X size={17} />
+          </button>
+        </div>
       </div>
 
       <div className="checklist-stats" aria-label="優先度別件数">
@@ -295,7 +310,7 @@ export function ChecklistPanel({
                   className="checklist-actions"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {thumb && (
+                  {thumb && isPreviewEligibleColor(entry.color) && (
                     <button
                       type="button"
                       className={`quick-status-btn ${shown ? "is-accent" : ""}`}

@@ -4,6 +4,7 @@ import {
   ListChecks,
   Maximize,
   Pencil,
+  Plus,
   Search,
   Share2,
   X,
@@ -12,8 +13,10 @@ import mapDataRaw from "./data/c109-map.json";
 import { BoothEditor } from "./components/BoothEditor";
 import { ChecklistPanel } from "./components/ChecklistPanel";
 import { FloorMapCanvas, type PaintBrush } from "./components/FloorMapCanvas";
+import { QuickAddModal } from "./components/QuickAddModal";
 import { IncomingShareModal, TransferModal } from "./components/TransferModal";
 import { searchBooths } from "./lib/boothSearch";
+import { getDefaultEventDay } from "./lib/eventHelpers";
 import { calculateWalkableRoute } from "./lib/routePlanner";
 import { isShutterMaeBooth } from "./lib/shutterBooths";
 import { isSafeHttpUrl } from "./lib/snsThumbnail";
@@ -30,8 +33,10 @@ import {
   saveStore,
 } from "./lib/storage";
 import {
+  PRIORITY_LIST,
   PRIORITY_META,
   type BoothEntry,
+  type BoothStatus,
   type C109MapData,
   type DayNumber,
   type MapBooth,
@@ -51,7 +56,9 @@ export function App() {
   const [store, setStore] = useState<SavedStore>(() =>
     loadStore(VALID_BOOTH_IDS),
   );
-  const [day, setDay] = useState<DayNumber>(1);
+  const [day, setDay] = useState<DayNumber>(() =>
+    getDefaultEventDay(MAP_DATA.dates),
+  );
   const [activePageId, setActivePageId] = useState<PageId>("east123");
   const [selectedBoothId, setSelectedBoothId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{
@@ -72,6 +79,7 @@ export function App() {
   );
 
   const [transferOpen, setTransferOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [incomingShare, setIncomingShare] = useState<SavedStore | null>(null);
   const [lightboxItem, setLightboxItem] = useState<{
     booth: MapBooth;
@@ -262,6 +270,11 @@ export function App() {
     ? (BOOTH_BY_ID.get(selectedBoothId) ?? null)
     : null;
 
+  const openBoothDetailInPlace = useCallback((booth: MapBooth) => {
+    setSelectedBoothId(booth.id);
+    setPanelOpen(true);
+  }, []);
+
   const openBoothEditor = useCallback((booth: MapBooth) => {
     setActivePageId(booth.pageId);
     setSelectedBoothId(booth.id);
@@ -346,6 +359,8 @@ export function App() {
       if (e.key !== "Escape") return;
       if (lightboxItem) {
         setLightboxItem(null);
+      } else if (quickAddOpen) {
+        setQuickAddOpen(false);
       } else if (incomingShare) {
         setIncomingShare(null);
       } else if (transferOpen) {
@@ -363,6 +378,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     lightboxItem,
+    quickAddOpen,
     incomingShare,
     transferOpen,
     mobileSearchOpen,
@@ -371,6 +387,71 @@ export function App() {
     handleCloseSidePanel,
     exitFullscreen,
   ]);
+
+  const handleQuickAddSave = useCallback(
+    (
+      targetDay: DayNumber,
+      entry: BoothEntry,
+      booth: MapBooth,
+      jumpToMap: boolean,
+    ) => {
+      setStore((prev) => ({
+        ...prev,
+        days: {
+          ...prev.days,
+          [targetDay]: {
+            ...prev.days[targetDay],
+            [entry.boothId]: entry,
+          },
+        },
+      }));
+      if (jumpToMap) {
+        const isMobile =
+          typeof window !== "undefined" && window.innerWidth < 1024;
+        setDay(targetDay);
+        setActivePageId(booth.pageId);
+        setSelectedBoothId(booth.id);
+        setPanelOpen(!isMobile);
+        setFocusRequest((prev) => ({
+          boothId: booth.id,
+          nonce: (prev?.nonce ?? 0) + 1,
+        }));
+      }
+      showToast(`${targetDay}日目 ${booth.displayId} を保存しました`);
+    },
+    [showToast],
+  );
+
+  const handleLightboxStatusChange = useCallback(
+    (booth: MapBooth, fallbackEntry: BoothEntry, nextColor: BoothStatus) => {
+      const existing = dayEntries[booth.id] ?? fallbackEntry;
+      const updated: BoothEntry = {
+        ...existing,
+        boothId: booth.id,
+        color: nextColor,
+        updatedAt: Date.now(),
+      };
+      setStore((prev) => ({
+        ...prev,
+        days: {
+          ...prev.days,
+          [day]: {
+            ...prev.days[day],
+            [booth.id]: updated,
+          },
+        },
+      }));
+      setLightboxItem((prev) =>
+        prev && prev.booth.id === booth.id ? { ...prev, entry: updated } : prev,
+      );
+      showToast(
+        nextColor
+          ? `${booth.displayId} を「${PRIORITY_META[nextColor].shortLabel}」に変更しました`
+          : `${booth.displayId} の色を解除しました`,
+      );
+    },
+    [day, dayEntries, showToast],
+  );
 
   const handleSaveEntry = useCallback(
     (entry: BoothEntry) => {
@@ -753,6 +834,17 @@ export function App() {
         <div className="topbar-actions">
           <button
             type="button"
+            className="topbar-toggle topbar-add-btn"
+            onClick={() => setQuickAddOpen(true)}
+            title="スペース番号・サークル名から直接登録"
+            aria-label="スペース番号で登録"
+          >
+            <Plus size={15} />
+            <span className="topbar-btn-label">登録</span>
+          </button>
+
+          <button
+            type="button"
             className={`topbar-toggle mobile-search-btn ${mobileSearchOpen ? "is-open" : ""}`}
             aria-label="スペース検索を開く"
             onClick={() => setMobileSearchOpen((v) => !v)}
@@ -812,9 +904,11 @@ export function App() {
           paintBrush={paintBrush}
           onPaintBrushChange={setPaintBrush}
           onBoothClick={handleBoothClick}
+          onOpenDetail={openBoothDetailInPlace}
           onRouteStopClick={focusBoothOnMap}
           onEditBooth={openBoothEditor}
           onOpenLightbox={setLightboxItem}
+          onOpenQuickAdd={() => setQuickAddOpen(true)}
           isFullscreen={isFullscreen}
           onExitFullscreen={exitFullscreen}
           routeEnabled={routeEnabled}
@@ -868,6 +962,7 @@ export function App() {
                 onSelectBooth={openBoothEditor}
                 onQuickStatus={handleQuickStatus}
                 onDelete={handleDeleteEntry}
+                onOpenQuickAdd={() => setQuickAddOpen(true)}
                 onOpenTransfer={() => setTransferOpen(true)}
                 onExportJson={handleExportJson}
                 onImportJson={handleImportJson}
@@ -878,141 +973,223 @@ export function App() {
         )}
       </main>
 
-      {lightboxItem && (
-        <div
-          className="lightbox-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label="お品書き画像拡大表示"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setLightboxItem(null);
-          }}
-        >
-          <div className="lightbox-card">
-            <div className="panel-header lightbox-header">
-              <div className="lightbox-title-wrap">
-                {lightboxItem.entry.color && (
-                  <span
-                    className="color-dot"
-                    style={{
-                      background: PRIORITY_META[lightboxItem.entry.color].fill,
-                    }}
-                  />
-                )}
-                <div className="lightbox-title-text">
-                  <h2 className="panel-title">
-                    <span className="tabular">
-                      {lightboxItem.booth.displayId}
-                      {lightboxItem.entry.spaceSide}
-                    </span>
-                  </h2>
-                  <span className="panel-subtitle lightbox-subtitle">
-                    {lightboxItem.entry.circleName || lightboxItem.booth.hall}
-                  </span>
-                </div>
-              </div>
-              <div className="lightbox-actions">
-                <button
-                  type="button"
-                  className="subtle-btn"
-                  onClick={() => {
-                    const targetBooth = lightboxItem.booth;
-                    setLightboxItem(null);
-                    openBoothEditor(targetBooth);
-                  }}
-                >
-                  <Pencil size={14} />
-                  編集
-                </button>
-                {lightboxItem.entry.snsUrl &&
-                  isSafeHttpUrl(lightboxItem.entry.snsUrl) && (
-                    <a
-                      href={lightboxItem.entry.snsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="subtle-btn"
-                      style={{ textDecoration: "none" }}
-                    >
-                      <ExternalLink size={14} />
-                      SNS
-                    </a>
-                  )}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setLightboxItem(null)}
-                  aria-label="閉じる"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-            </div>
-            {lightboxItem.imageUrl ? (
-              <>
-                <div className="lightbox-img-wrap">
-                  <img
-                    src={lightboxItem.imageUrl}
-                    alt={
-                      lightboxItem.entry.circleName ||
-                      lightboxItem.booth.displayId
-                    }
-                    className="lightbox-img"
-                  />
-                </div>
-                {lightboxItem.entry.memo && (
-                  <div className="lightbox-memo">{lightboxItem.entry.memo}</div>
-                )}
-              </>
-            ) : (
-              <div className="lightbox-text-preview">
-                <div className="lightbox-text-meta">
-                  {lightboxItem.entry.color ? (
-                    <span
-                      className="lightbox-priority-pill"
-                      style={{
-                        backgroundColor:
-                          PRIORITY_META[lightboxItem.entry.color].softBg,
-                        color: PRIORITY_META[lightboxItem.entry.color].softText,
-                        borderColor:
-                          PRIORITY_META[lightboxItem.entry.color].stroke,
-                      }}
-                    >
+      {lightboxItem &&
+        (() => {
+          const liveEntry =
+            dayEntries[lightboxItem.booth.id] ?? lightboxItem.entry;
+          const liveImage =
+            lightboxItem.imageUrl ||
+            liveEntry.customImage ||
+            liveEntry.snsThumbnailUrl;
+          return (
+            <div
+              className="lightbox-overlay"
+              role="dialog"
+              aria-modal="true"
+              aria-label="ブースプレビュー"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setLightboxItem(null);
+              }}
+            >
+              <div className="lightbox-card">
+                <div className="panel-header lightbox-header">
+                  <div className="lightbox-title-wrap">
+                    {liveEntry.color && (
                       <span
                         className="color-dot"
                         style={{
-                          background:
-                            PRIORITY_META[lightboxItem.entry.color].fill,
+                          background: PRIORITY_META[liveEntry.color].fill,
                         }}
                       />
-                      {PRIORITY_META[lightboxItem.entry.color].label}
-                    </span>
-                  ) : (
-                    <span className="lightbox-priority-pill">色なし</span>
-                  )}
-                  <span className="panel-subtitle">
-                    {lightboxItem.booth.hall}
-                    {isShutterMaeBooth(lightboxItem.booth)
-                      ? " · シャッター前"
-                      : lightboxItem.booth.isWall
-                        ? " · 壁"
-                        : ""}
-                  </span>
+                    )}
+                    <div className="lightbox-title-text">
+                      <h2 className="panel-title">
+                        <span className="tabular">
+                          {lightboxItem.booth.displayId}
+                          {liveEntry.spaceSide}
+                        </span>
+                      </h2>
+                      <span className="panel-subtitle lightbox-subtitle">
+                        {liveEntry.circleName || lightboxItem.booth.hall}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="lightbox-actions">
+                    <button
+                      type="button"
+                      className="subtle-btn"
+                      onClick={() => {
+                        const targetBooth = lightboxItem.booth;
+                        setLightboxItem(null);
+                        openBoothEditor(targetBooth);
+                      }}
+                    >
+                      <Pencil size={14} />
+                      編集
+                    </button>
+                    {liveEntry.snsUrl && isSafeHttpUrl(liveEntry.snsUrl) && (
+                      <a
+                        href={liveEntry.snsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="subtle-btn"
+                        style={{ textDecoration: "none" }}
+                      >
+                        <ExternalLink size={14} />
+                        SNS
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setLightboxItem(null)}
+                      aria-label="閉じる"
+                    >
+                      <X size={20} />
+                    </button>
+                  </div>
                 </div>
-                <div className="lightbox-circle-heading">
-                  {lightboxItem.entry.circleName || "サークル名未入力"}
-                </div>
-                {lightboxItem.entry.memo && (
-                  <div className="lightbox-text-memo">
-                    {lightboxItem.entry.memo}
+                {liveImage ? (
+                  <>
+                    <div className="lightbox-img-wrap">
+                      <img
+                        src={liveImage}
+                        alt={
+                          liveEntry.circleName || lightboxItem.booth.displayId
+                        }
+                        className="lightbox-img"
+                      />
+                    </div>
+                    {liveEntry.memo && (
+                      <div className="lightbox-memo">{liveEntry.memo}</div>
+                    )}
+                  </>
+                ) : (
+                  <div className="lightbox-text-preview">
+                    <div className="lightbox-text-meta">
+                      {liveEntry.color ? (
+                        <span
+                          className="lightbox-priority-pill"
+                          style={{
+                            backgroundColor:
+                              PRIORITY_META[liveEntry.color].softBg,
+                            color: PRIORITY_META[liveEntry.color].softText,
+                            borderColor: PRIORITY_META[liveEntry.color].stroke,
+                          }}
+                        >
+                          <span
+                            className="color-dot"
+                            style={{
+                              background: PRIORITY_META[liveEntry.color].fill,
+                            }}
+                          />
+                          {PRIORITY_META[liveEntry.color].label}
+                        </span>
+                      ) : (
+                        <span className="lightbox-priority-pill">色なし</span>
+                      )}
+                      <span className="panel-subtitle">
+                        {lightboxItem.booth.hall}
+                        {isShutterMaeBooth(lightboxItem.booth)
+                          ? " · シャッター前"
+                          : lightboxItem.booth.isWall
+                            ? " · 壁"
+                            : ""}
+                      </span>
+                    </div>
+                    <div className="lightbox-circle-heading">
+                      {liveEntry.circleName || "サークル名未入力"}
+                    </div>
+                    {liveEntry.memo && (
+                      <div className="lightbox-text-memo">{liveEntry.memo}</div>
+                    )}
+                    <div className="preview-source-note">
+                      プレビュー画像は未設定です（「編集」から追加できます）
+                    </div>
                   </div>
                 )}
-                <div className="preview-source-note">
-                  プレビュー画像は未設定です（「編集」から追加できます）
+
+                {/* Quick Status / Color Switcher inside Preview Modal */}
+                <div
+                  className="lightbox-status-bar"
+                  role="radiogroup"
+                  aria-label="ステータスをすぐ変更"
+                >
+                  {PRIORITY_LIST.map((key) => {
+                    const meta = PRIORITY_META[key];
+                    const active = liveEntry.color === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`lightbox-status-pill ${active ? "is-active" : ""}`}
+                        style={
+                          active
+                            ? {
+                                borderColor: meta.stroke,
+                                backgroundColor: meta.softBg,
+                                color: meta.softText,
+                              }
+                            : undefined
+                        }
+                        onClick={() =>
+                          handleLightboxStatusChange(
+                            lightboxItem.booth,
+                            liveEntry,
+                            key,
+                          )
+                        }
+                      >
+                        <span
+                          className="color-dot"
+                          style={{ background: meta.fill }}
+                        />
+                        {meta.shortLabel}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={liveEntry.color === null}
+                    className={`lightbox-status-pill ${liveEntry.color === null ? "is-active" : ""}`}
+                    style={
+                      liveEntry.color === null
+                        ? {
+                            borderColor: "#475569",
+                            backgroundColor: "#f1f5f9",
+                            color: "#0f172a",
+                          }
+                        : undefined
+                    }
+                    onClick={() =>
+                      handleLightboxStatusChange(
+                        lightboxItem.booth,
+                        liveEntry,
+                        null,
+                      )
+                    }
+                  >
+                    色なし
+                  </button>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
+            </div>
+          );
+        })()}
+
+      {quickAddOpen && (
+        <QuickAddModal
+          dates={MAP_DATA.dates}
+          pages={MAP_DATA.pages}
+          store={store}
+          initialDay={day}
+          initialPageId={activePageId}
+          onSaveEntry={handleQuickAddSave}
+          onClose={() => setQuickAddOpen(false)}
+        />
       )}
 
       {transferOpen && (
